@@ -12,19 +12,27 @@ import { HearthDecorRenderer } from './decorRenderer';
 import { EmberContextBounds, EmberParticleSystem } from './emberParticles';
 import { IronFirePoker } from './ironPoker';
 import {
+  DecorItemId,
+  DecorOffsets,
   DEFAULT_DECOR_STATE,
   HearthDecorState,
   MagicFireTheme,
   PaperKind,
   StickToolKind,
+  WOOD_PROFILES,
+  WoodChoice,
 } from './progression';
+import { SantaChimneyEvent, SantaEventType } from './santaChimney';
 
 export interface FireStats {
-  fuel: number;       // 0.20 (smoldering embers) to 1.0 (roaring blaze)
-  logCount: number;   // visual logs & log parts stacked
-  liveHeat: number;   // smoothed average heat output (0..1) for audio coupling
-  careScore: number;  // cumulative fire-care progression points
-  roastLevel: number; // 0..1.25 current stick roast / heat level
+  fuel: number;        // 0.0 (off) .. 0.20 (smoldering embers) .. 1.0 (roaring blaze)
+  logCount: number;    // visual logs & log parts stacked
+  liveHeat: number;    // smoothed average heat output (0..1) for audio coupling
+  crackleMult: number; // active wood-type crackle density multiplier for audio
+  careScore: number;   // cumulative fire-care progression points
+  roastLevel: number;  // 0..1.25 current stick roast / heat level
+  fireLit: boolean;    // whether the fireplace fire is currently lit
+  oneRingPower: number;// 0..1 active One Ring dark/heat-draw power
 }
 
 export type StickFxKind = 'sizzle' | 'voodoo' | 'one_ring';
@@ -34,6 +42,7 @@ export interface PokerActionResult {
   hitWood: boolean;
   crackedWood: boolean;
   grabbedLog: boolean;
+  grabbedDecor: boolean;
 }
 
 type LogKind =
@@ -42,25 +51,38 @@ type LogKind =
   | 'split_plank'
   | 'birch_split'
   | 'charred_knot'
+  | 'coal'
   | 'log_chunk';
+
+export type BurnStage =
+  | 'log'
+  | 'charred_log'
+  | 'thirds_on_fire'
+  | 'separate_thirds'
+  | 'embers_third'
+  | 'ash_third';
 
 interface StackedLog {
   id: number;
   kind: LogKind;
   isPart: boolean;
+  burnStage: BurnStage;
   cx: number;         // normalized offset within firebox cavity (-0.42..0.42)
   yFromBase: number;  // pixel height above hearth floor (0.8..20)
   vx: number;         // normalized cavity units / sec
   vy: number;         // grid pixels / sec (positive = upward)
-  length: number;     // normalized fraction of cavity width (0.12..0.44)
-  thickness: number;  // half-height in virtual pixels (1.0..2.5)
+  length: number;     // normalized fraction of cavity width (0.09..0.44)
+  thickness: number;  // half-height in virtual pixels (0.9..2.5)
   slope: number;      // vertical delta from left to right (-5.5..5.5)
   vSlope: number;     // rotational tilt velocity
   endSide: -1 | 1;    // which end shows cut cross-section / split face
   seed: number;
   charAge: number;    // 0 = freshly dropped wood, 1 = deeply charred glowing log
-  resource: number;   // remaining burnable wood mass (1.0 full -> 0 consumed)
+  resource: number;   // remaining burnable wood mass (1.0 full -> 0 consumed -> null)
   burnRate: number;   // archetype-specific resource burn multiplier
+  heatMult: number;   // archetype-specific flame heat multiplier
+  sparkMult: number;  // archetype-specific spark/ember emission multiplier
+  crackleMult: number;// archetype-specific audio crackle multiplier
 }
 
 interface FallingLog {
@@ -95,25 +117,58 @@ interface BurningPaper {
   seed: number;
 }
 
-// Per-wood resource burn rates & mass multipliers
-const WOOD_BURN_RATES: Record<LogKind, number> = {
-  round_oak: 0.66,    // Dense hardwood — slow steady burn
-  charred_knot: 0.72, // Heavy knotted heartwood — deep glowing coals
-  split_wedge: 1.00,  // Balanced split oak wedge
-  birch_split: 1.24,  // Papery dry birch — lively bright burn
-  split_plank: 1.30,  // Thinner split plank — faster intense flame
-  log_chunk: 1.42,    // Smaller broken log part — brisk ember burn
-};
+function getKindProfile(kind: LogKind) {
+  if (kind === 'log_chunk') {
+    return { burnRate: 1.38, heatMult: 1.06, sparkMult: 1.25, crackleMult: 1.15 };
+  }
+  const p = WOOD_PROFILES[kind];
+  return {
+    burnRate: p.burnRate,
+    heatMult: p.heatMult,
+    sparkMult: p.sparkMult,
+    crackleMult: p.crackleMult,
+  };
+}
 
 // Log pixel material codes stored in logMask:
 // 0 = empty
-// 1 = glowing incandescent coal / ember bed
-// 2 = dark charcoal / rough bark
+// 1 = glowing incandescent coal / ember bed (also used for embers_third)
+// 2 = dark charcoal / rough bark (predominant in charred_log)
 // 3 = warm reddish-brown oak/cedar bark
 // 4 = pale split heartwood (freshly split flat face)
 // 5 = cut end-grain (concentric wood face on round/split log ends)
 // 6 = glowing ember crack / hot fissure on burning bark
 // 7 = pale birch bark (silvery cream with dark horizontal flecks)
+// 8 = flaky grey-white spent wood ash (ash_third stage)
+// 9 = active flaming thirds fracture seam / fire-engulfed wood (thirds_on_fire & separate_thirds)
+// 10 = glossy jet-black anthracite Xmas coal chunk (heats to blinding crimson-white coals)
+
+// Resource thresholds driving the 7-step wood burning lifecycle:
+// 1. log             : !isPart && resource > 0.78
+// 2. charred_log     : !isPart && 0.58 < resource <= 0.78
+// 3. thirds_on_fire  : !isPart && 0.42 < resource <= 0.58
+// 4. separate_thirds : breaks into 3 parts at resource <= 0.42; 0.24 < resource <= 0.42
+// 5. embers_third    : isPart  && 0.11 < resource <= 0.24
+// 6. ash_third       : isPart  && 0.00 < resource <= 0.11
+// 7. null            : isPart  && resource <= 0.00 (deleted with ash puff)
+const BURN_THRESHOLDS = {
+  CHARRED_LOG: 0.78,
+  THIRDS_ON_FIRE: 0.58,
+  BREAK_INTO_THIRDS: 0.42,
+  EMBERS_THIRD: 0.24,
+  ASH_THIRD: 0.11,
+} as const;
+
+function computeBurnStage(isPart: boolean, resource: number): BurnStage {
+  if (!isPart) {
+    if (resource > BURN_THRESHOLDS.CHARRED_LOG) return 'log';
+    if (resource > BURN_THRESHOLDS.THIRDS_ON_FIRE) return 'charred_log';
+    return 'thirds_on_fire';
+  }
+  if (resource > BURN_THRESHOLDS.EMBERS_THIRD) return 'separate_thirds';
+  if (resource > BURN_THRESHOLDS.ASH_THIRD) return 'embers_third';
+  return 'ash_third';
+}
 
 function hash2(ix: number, iy: number): number {
   let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263);
@@ -314,6 +369,10 @@ export class FireplaceSimulation {
   private embers = new EmberParticleSystem();
   private poker = new IronFirePoker();
   private decorRenderer = new HearthDecorRenderer();
+  private santa = new SantaChimneyEvent();
+
+  private viewportW = 1280;
+  private viewportH = 720;
 
   private stackedLogs: StackedLog[] = [];
   private fallingLogs: FallingLog[] = [];
@@ -326,10 +385,19 @@ export class FireplaceSimulation {
   private magicTheme: MagicFireTheme = 'classic';
   private sparklesEnabled = false;
   private decorState: HearthDecorState = { ...DEFAULT_DECOR_STATE };
+  private decorOffsets: DecorOffsets = {};
+  private decorBurnProgress: Partial<Record<DecorItemId, number>> = {};
+  private selectedWood: WoodChoice = 'mixed';
   private careScore = 0;
+  private fireLit = true;
 
-  // Interactive click-and-hold poker dragging state
+  // Interactive click-and-hold poker & Monkey Hand dragging state
   private grabbedLogId: number | null = null;
+  private grabbedDecorId: DecorItemId | null = null;
+  private grabDecorAnchorX = 0;
+  private grabDecorAnchorY = 0;
+  private grabDecorStartDx = 0;
+  private grabDecorStartDy = 0;
   private grabOffsetX = 0;
   private grabOffsetY = 0;
   private lastDragGridX = 0;
@@ -337,11 +405,15 @@ export class FireplaceSimulation {
   private pointerGridX = 0;
   private pointerGridY = 0;
 
-  // Unattended auto-log replenishment timer & audio callbacks
+  // Unattended auto-log replenishment timer & audio/gameplay callbacks
   private unattendedSec = 0;
   private autoLogCooldownSec = 0;
   private onAutoLogDrop?: () => void;
   private onStickFx?: (kind: StickFxKind, pan: number) => void;
+  private onWoodBreak?: (pan: number) => void;
+  private onDecorOffsetsChange?: (offsets: DecorOffsets) => void;
+  private onDecorBurned?: (id: DecorItemId) => void;
+  private onSantaEvent?: (event: SantaEventType, pan: number) => void;
 
   private fuel = 0.64;
   private speed = 1.0;
@@ -349,6 +421,8 @@ export class FireplaceSimulation {
   private accumulator = 0;
   private flareBoost = 0;
   private liveHeat = 0.64;
+  private activeHeatMult = 1.0;
+  private activeCrackleMult = 1.0;
 
   // Wandering plume anchors for dramatic multi-peak flame silhouette
   private plumes = [
@@ -390,6 +464,22 @@ export class FireplaceSimulation {
     this.onStickFx = cb;
   }
 
+  public setWoodBreakCallback(cb?: (pan: number) => void): void {
+    this.onWoodBreak = cb;
+  }
+
+  public setDecorCallbacks(
+    onOffsetsChange?: (offsets: DecorOffsets) => void,
+    onBurned?: (id: DecorItemId) => void
+  ): void {
+    this.onDecorOffsetsChange = onOffsetsChange;
+    this.onDecorBurned = onBurned;
+  }
+
+  public setSantaCallback(cb?: (event: SantaEventType, pan: number) => void): void {
+    this.onSantaEvent = cb;
+  }
+
   public setCareScore(score: number): void {
     this.careScore = Math.max(this.careScore, Math.max(0, score));
   }
@@ -402,14 +492,52 @@ export class FireplaceSimulation {
     this.sparklesEnabled = enabled;
   }
 
+  public setSelectedWood(choice: WoodChoice): void {
+    this.selectedWood = choice;
+  }
+
   public setDecorState(decor: HearthDecorState): void {
     this.decorState = { ...decor };
+    // Clear burn progress for any disabled decor
+    (Object.keys(this.decorBurnProgress) as DecorItemId[]).forEach((id) => {
+      if (!decor[id]) {
+        delete this.decorBurnProgress[id];
+        if (this.grabbedDecorId === id) {
+          this.grabbedDecorId = null;
+        }
+      }
+    });
+  }
+
+  public setDecorOffsets(offsets: DecorOffsets): void {
+    this.decorOffsets = { ...offsets };
+  }
+
+  public setFireLit(lit: boolean): void {
+    if (this.fireLit === lit) return;
+    this.fireLit = lit;
+    this.santa.notifyFireToggled(lit);
+    if (lit) {
+      this.flareBoost = 0.55;
+      if (this.stackedLogs.filter((l) => l.burnStage !== 'ash_third').length === 0) {
+        this.addWood(false);
+      }
+    } else {
+      this.flareBoost = 0;
+    }
+  }
+
+  public isFireLit(): boolean {
+    return this.fireLit;
   }
 
   public setStickTool(tool: StickToolKind): void {
     this.poker.setTool(tool);
     if (tool !== 'poker') {
       this.grabbedLogId = null;
+    }
+    if (tool !== 'monkey_hand') {
+      this.grabbedDecorId = null;
     }
   }
 
@@ -459,121 +587,61 @@ export class FireplaceSimulation {
   }
 
   private seedInitialLogs(): void {
+    const mk = (
+      kind: LogKind,
+      isPart: boolean,
+      burnStage: BurnStage,
+      cx: number,
+      yFromBase: number,
+      length: number,
+      thickness: number,
+      slope: number,
+      endSide: -1 | 1,
+      seed: number,
+      charAge: number,
+      resource: number
+    ): StackedLog => {
+      const prof = getKindProfile(kind);
+      return {
+        id: this.nextLogId++,
+        kind,
+        isPart,
+        burnStage,
+        cx,
+        yFromBase,
+        vx: 0,
+        vy: 0,
+        length,
+        thickness,
+        slope,
+        vSlope: 0,
+        endSide,
+        seed,
+        charAge,
+        resource,
+        burnRate: prof.burnRate,
+        heatMult: prof.heatMult,
+        sparkMult: prof.sparkMult,
+        crackleMult: prof.crackleMult,
+      };
+    };
+
     this.stackedLogs = [
-      {
-        id: this.nextLogId++,
-        kind: 'charred_knot',
-        isPart: false,
-        cx: -0.19,
-        yFromBase: 1.6,
-        vx: 0,
-        vy: 0,
-        length: 0.36,
-        thickness: 2.2,
-        slope: 1.6,
-        vSlope: 0,
-        endSide: -1,
-        seed: 11,
-        charAge: 0.68,
-        resource: 0.88,
-        burnRate: WOOD_BURN_RATES.charred_knot,
-      },
-      {
-        id: this.nextLogId++,
-        kind: 'round_oak',
-        isPart: false,
-        cx: 0.19,
-        yFromBase: 1.8,
-        vx: 0,
-        vy: 0,
-        length: 0.38,
-        thickness: 2.3,
-        slope: -1.8,
-        vSlope: 0,
-        endSide: 1,
-        seed: 27,
-        charAge: 0.56,
-        resource: 0.94,
-        burnRate: WOOD_BURN_RATES.round_oak,
-      },
-      {
-        id: this.nextLogId++,
-        kind: 'split_wedge',
-        isPart: false,
-        cx: -0.05,
-        yFromBase: 3.7,
-        vx: 0,
-        vy: 0,
-        length: 0.35,
-        thickness: 1.8,
-        slope: -2.6,
-        vSlope: 0,
-        endSide: -1,
-        seed: 43,
-        charAge: 0.28,
-        resource: 0.96,
-        burnRate: WOOD_BURN_RATES.split_wedge,
-      },
-      {
-        id: this.nextLogId++,
-        kind: 'birch_split',
-        isPart: false,
-        cx: 0.08,
-        yFromBase: 4.5,
-        vx: 0,
-        vy: 0,
-        length: 0.33,
-        thickness: 1.6,
-        slope: 2.8,
-        vSlope: 0,
-        endSide: 1,
-        seed: 59,
-        charAge: 0.20,
-        resource: 0.98,
-        burnRate: WOOD_BURN_RATES.birch_split,
-      },
-      {
-        id: this.nextLogId++,
-        kind: 'split_plank',
-        isPart: false,
-        cx: -0.11,
-        yFromBase: 5.4,
-        vx: 0,
-        vy: 0,
-        length: 0.31,
-        thickness: 1.3,
-        slope: -2.1,
-        vSlope: 0,
-        endSide: 1,
-        seed: 73,
-        charAge: 0.12,
-        resource: 1.0,
-        burnRate: WOOD_BURN_RATES.split_plank,
-      },
-      {
-        id: this.nextLogId++,
-        kind: 'log_chunk',
-        isPart: true,
-        cx: 0.28,
-        yFromBase: 1.2,
-        vx: 0,
-        vy: 0,
-        length: 0.16,
-        thickness: 1.3,
-        slope: 0.8,
-        vSlope: 0,
-        endSide: -1,
-        seed: 91,
-        charAge: 0.44,
-        resource: 0.62,
-        burnRate: WOOD_BURN_RATES.log_chunk,
-      },
+      mk('log_chunk', true, 'ash_third', -0.30, 0.9, 0.13, 1.2, 0.4, -1, 7, 1.0, 0.085),
+      mk('log_chunk', true, 'embers_third', 0.27, 1.15, 0.14, 1.35, -0.7, 1, 91, 0.96, 0.19),
+      mk('charred_knot', false, 'thirds_on_fire', -0.14, 1.75, 0.37, 2.15, 1.4, -1, 11, 0.82, 0.50),
+      mk('round_oak', false, 'charred_log', 0.16, 2.0, 0.38, 2.2, -1.6, 1, 27, 0.62, 0.68),
+      mk('split_wedge', false, 'log', -0.05, 3.9, 0.35, 1.8, -2.4, -1, 43, 0.16, 0.92),
+      mk('birch_split', false, 'log', 0.08, 4.8, 0.33, 1.6, 2.6, 1, 59, 0.08, 0.98),
+      mk('split_plank', false, 'log', -0.10, 5.6, 0.31, 1.35, -1.9, 1, 73, 0.05, 1.0),
     ];
   }
 
   public resize(viewportW: number, viewportH: number): void {
     const safeW = Math.max(320, viewportW);
     const safeH = Math.max(240, viewportH);
+    this.viewportW = safeW;
+    this.viewportH = safeH;
     const aspect = safeW / safeH;
 
     const nextH = aspect < 0.85 ? 46 : 42;
@@ -633,14 +701,54 @@ export class FireplaceSimulation {
   }
 
   /**
-   * Computes exact oriented hitbox endpoints in virtual grid space for a stacked log or log part.
+   * Computes burn-stage-aware visual/physical thickness and length scaling.
+   */
+  private getEffectiveDimensions(log: StackedLog): { effThickness: number; effLength: number } {
+    switch (log.burnStage) {
+      case 'ash_third': {
+        const ashFrac = clamp(log.resource / BURN_THRESHOLDS.ASH_THIRD, 0, 1);
+        return {
+          effThickness: Math.max(0.65, log.thickness * (0.48 + 0.16 * ashFrac)),
+          effLength: log.length * (0.68 + 0.16 * ashFrac),
+        };
+      }
+      case 'embers_third':
+        return {
+          effThickness: Math.max(0.82, log.thickness * 0.74),
+          effLength: log.length * 0.88,
+        };
+      case 'separate_thirds':
+        return {
+          effThickness: Math.max(0.92, log.thickness * 0.90),
+          effLength: log.length,
+        };
+      case 'thirds_on_fire':
+        return {
+          effThickness: log.thickness * 0.90,
+          effLength: log.length,
+        };
+      case 'charred_log':
+        return {
+          effThickness: log.thickness * 0.95,
+          effLength: log.length,
+        };
+      default:
+        return {
+          effThickness: log.thickness,
+          effLength: log.length,
+        };
+    }
+  }
+
+  /**
+   * Computes exact oriented hitbox endpoints in virtual grid space for a stacked log or log third.
    */
   private getLogSegment(log: StackedLog) {
     const { cavityW, center, baseY } = this.getCavityMetrics();
-    const halfLen = clamp(cavityW * log.length * 0.5, 2.5, 16);
+    const { effThickness, effLength } = this.getEffectiveDimensions(log);
+    const halfLen = clamp(cavityW * effLength * 0.5, 1.8, 16);
     const midX = center + log.cx * cavityW;
     const midY = baseY - log.yFromBase;
-    const effThickness = log.thickness * (0.68 + 0.32 * clamp(log.resource, 0, 1));
     return {
       x0: midX - halfLen,
       y0: midY - log.slope * 0.5,
@@ -649,7 +757,7 @@ export class FireplaceSimulation {
       midX,
       midY,
       halfLen,
-      radius: effThickness + 0.85,
+      radius: effThickness + 0.8,
     };
   }
 
@@ -691,6 +799,25 @@ export class FireplaceSimulation {
     return this.hitTestLogs(gx, gy, 0.35) !== null;
   }
 
+  public isPointOverDecor(normX: number, normY: number): boolean {
+    return (
+      this.decorRenderer.hitTest(
+        normX,
+        normY,
+        this.viewportW,
+        this.viewportH,
+        {
+          gridW: this.gridW,
+          gridH: this.gridH,
+          sideWidth: this.sideWidth,
+          hearthY: this.hearthY,
+        },
+        this.decorState,
+        this.decorOffsets
+      ) !== null
+    );
+  }
+
   public setSpeed(nextSpeed: number): void {
     this.speed = clamp(nextSpeed, 0.25, 2.5);
   }
@@ -701,30 +828,66 @@ export class FireplaceSimulation {
 
   public getStats(): FireStats {
     return {
-      fuel: this.fuel,
+      fuel: this.fireLit ? this.fuel : 0,
       logCount: this.stackedLogs.length,
-      liveHeat: this.liveHeat,
+      liveHeat: this.fireLit ? this.liveHeat : 0,
+      crackleMult: this.activeCrackleMult,
       careScore: this.careScore,
       roastLevel: this.poker.getRoastLevel(),
+      fireLit: this.fireLit,
+      oneRingPower: this.poker.getOneRingPower(),
     };
   }
 
   private computeFuelFromWoodResources(): number {
     let totalMass = 0;
+    let heatWeightSum = 0;
+    let crackleWeightSum = 0;
+    let activeWeight = 0;
+
     for (let i = 0; i < this.stackedLogs.length; i++) {
       const log = this.stackedLogs[i];
-      const sizeWeight = log.isPart ? 0.52 : 1.0;
-      totalMass += clamp(log.resource, 0, 1.2) * sizeWeight;
+      let contrib = 0;
+      if (log.burnStage === 'ash_third') {
+        contrib = 0.03 * clamp(log.resource / BURN_THRESHOLDS.ASH_THIRD, 0, 1);
+      } else if (log.burnStage === 'embers_third') {
+        contrib = clamp(log.resource, 0, 1) * 0.68;
+      } else if (log.burnStage === 'separate_thirds') {
+        contrib = clamp(log.resource, 0, 1) * 0.54;
+      } else {
+        contrib = clamp(log.resource, 0, 1.25);
+      }
+      totalMass += contrib;
+      if (log.burnStage !== 'ash_third' && contrib > 0.02) {
+        heatWeightSum += log.heatMult * contrib;
+        crackleWeightSum += log.crackleMult * contrib;
+        activeWeight += contrib;
+      }
     }
-    // Map ~0..6.2 units of wood resource onto cozy fuel range 0.20..1.0
-    return clamp(0.20 + (totalMass / 6.0) * 0.80, 0.20, 1.0);
+
+    if (activeWeight > 0.05) {
+      this.activeHeatMult = clamp(heatWeightSum / activeWeight, 0.82, 1.42);
+      this.activeCrackleMult = clamp(crackleWeightSum / activeWeight, 0.45, 1.85);
+    } else {
+      this.activeHeatMult = 1.0;
+      this.activeCrackleMult = 1.0;
+    }
+
+    // Map ~0..5.8 units of wood resource onto cozy fuel range 0.20..1.0
+    return clamp(0.20 + (totalMass / 5.8) * 0.80, 0.20, 1.0);
   }
 
   private generateNextLogSpec(): StackedLog {
-    const idx = (this.logKindCursor + (Math.random() < 0.25 ? 1 : 0)) % LOG_ROTATION.length;
-    this.logKindCursor = (this.logKindCursor + 1) % LOG_ROTATION.length;
-    const kind = LOG_ROTATION[idx];
+    let kind: LogKind;
+    if (this.selectedWood === 'mixed') {
+      const idx = (this.logKindCursor + (Math.random() < 0.25 ? 1 : 0)) % LOG_ROTATION.length;
+      this.logKindCursor = (this.logKindCursor + 1) % LOG_ROTATION.length;
+      kind = LOG_ROTATION[idx];
+    } else {
+      kind = this.selectedWood;
+    }
 
+    const prof = getKindProfile(kind);
     const stackDepth = Math.min(this.stackedLogs.length, 7);
     const tierY = 2.6 + Math.min(stackDepth, 5) * 0.85 + (Math.random() - 0.5) * 1.1;
     const sideBias = (this.nextLogId % 2 === 0 ? -1 : 1) * (0.04 + Math.random() * 0.2);
@@ -733,16 +896,38 @@ export class FireplaceSimulation {
     const base = {
       id: this.nextLogId++,
       kind,
-      isPart: false,
+      isPart: kind === 'coal', // coal lumps burn directly through chunk -> glowing coal -> ash -> null
+      burnStage: (kind === 'coal' ? 'separate_thirds' : 'log') as BurnStage,
       vx: 0,
       vy: 0,
       vSlope: 0,
       endSide: (Math.random() < 0.5 ? -1 : 1) as -1 | 1,
       seed: Math.floor(Math.random() * 1000),
-      charAge: kind === 'charred_knot' ? 0.18 : 0.0,
-      resource: kind === 'round_oak' ? 1.15 : kind === 'charred_knot' ? 1.1 : 1.0,
-      burnRate: WOOD_BURN_RATES[kind],
+      charAge: kind === 'charred_knot' ? 0.14 : kind === 'coal' ? 0.2 : 0.0,
+      resource:
+        kind === 'coal'
+          ? 0.42
+          : kind === 'round_oak'
+          ? 1.12
+          : kind === 'charred_knot'
+          ? 1.08
+          : 1.0,
+      burnRate: prof.burnRate,
+      heatMult: prof.heatMult,
+      sparkMult: prof.sparkMult,
+      crackleMult: prof.crackleMult,
     };
+
+    if (kind === 'coal') {
+      return {
+        ...base,
+        cx: clamp(sideBias * 1.15, -0.32, 0.32),
+        yFromBase: clamp(1.6 + Math.random() * 2.2, 1.3, 4.4),
+        length: 0.11 + Math.random() * 0.055,
+        thickness: 1.45 + Math.random() * 0.42,
+        slope: slopeSign * (0.4 + Math.random() * 1.1),
+      };
+    }
 
     if (kind === 'split_wedge') {
       return {
@@ -799,36 +984,45 @@ export class FireplaceSimulation {
   }
 
   /**
-   * Drops a fresh varied log or split log onto the fire, intensifying flames and scattering sparks.
+   * Drops fresh wood (or a small scoop of Xmas coal lumps) onto the fire.
    */
   public addWood(isAutomatic = false): FireStats {
     if (!isAutomatic) {
       this.unattendedSec = 0;
       this.careScore += 4.0;
+      if (!this.fireLit) {
+        this.fireLit = true;
+        this.santa.notifyFireToggled(true);
+      }
     }
     this.flareBoost = clamp(this.flareBoost + 0.44, 0, 0.78);
 
-    const spec = this.generateNextLogSpec();
+    const dropCount = this.selectedWood === 'coal' ? 2 : 1;
     const { cavityW, center } = this.getCavityMetrics();
 
-    const dropX = center + spec.cx * cavityW;
-    const targetY = this.hearthY - 1 - spec.yFromBase;
+    for (let d = 0; d < dropCount; d++) {
+      const spec = this.generateNextLogSpec();
+      const dropX = center + spec.cx * cavityW;
+      const targetY = this.hearthY - 1 - spec.yFromBase;
 
-    this.fallingLogs.push({
-      spec,
-      x: dropX,
-      y: Math.max(4, targetY - 15),
-      targetY,
-      vy: 15,
-      widthPx: clamp(Math.round(cavityW * spec.length), 8, 22),
-    });
+      this.fallingLogs.push({
+        spec,
+        x: dropX,
+        y: Math.max(4, targetY - 15 - d * 4),
+        targetY,
+        vy: 15,
+        widthPx: clamp(Math.round(cavityW * spec.length), 5, 22),
+      });
+    }
 
     this.fuel = clamp(Math.max(this.fuel + 0.14, this.computeFuelFromWoodResources() + 0.1), 0.20, 1.0);
     return this.getStats();
   }
 
   /**
-   * Activates the black iron fire poker at pointerdown and checks if a log or log part is hooked.
+   * Activates the active stick tool at pointerdown:
+   * - Poker: checks if a log/third is hooked
+   * - Monkey Hand: checks if a placed decoration is grabbed
    */
   public beginPokerInteraction(normX: number, normY: number): PokerActionResult {
     this.unattendedSec = 0;
@@ -841,19 +1035,51 @@ export class FireplaceSimulation {
     this.lastDragGridX = gx;
     this.lastDragGridY = gy;
 
+    const tool = this.poker.getTool();
+
+    // Monkey Hand on a Stick can grab & move decorations anywhere on screen (walls, mantel, firebox)!
+    if (tool === 'monkey_hand') {
+      this.grabbedLogId = null;
+      const hitDecor = this.decorRenderer.hitTest(
+        normX,
+        normY,
+        this.viewportW,
+        this.viewportH,
+        {
+          gridW: this.gridW,
+          gridH: this.gridH,
+          sideWidth: this.sideWidth,
+          hearthY: this.hearthY,
+        },
+        this.decorState,
+        this.decorOffsets
+      );
+      if (hitDecor) {
+        this.grabbedDecorId = hitDecor.id;
+        this.grabDecorAnchorX = normX;
+        this.grabDecorAnchorY = normY;
+        const curOff = this.decorOffsets[hitDecor.id] ?? { dx: 0, dy: 0 };
+        this.grabDecorStartDx = curOff.dx;
+        this.grabDecorStartDy = curOff.dy;
+        this.poker.moveTo(normX, normY, true);
+        return { insideFirebox: true, hitWood: false, crackedWood: false, grabbedLog: false, grabbedDecor: true };
+      }
+      this.grabbedDecorId = null;
+      return { insideFirebox: true, hitWood: false, crackedWood: false, grabbedLog: false, grabbedDecor: false };
+    }
+
     const cavityLeft = this.sideWidth + 1;
     const cavityRight = this.gridW - this.sideWidth - 2;
     const insideFirebox = gx >= cavityLeft && gx <= cavityRight && gy <= this.hearthY + 1;
 
     if (!insideFirebox) {
       this.grabbedLogId = null;
-      return { insideFirebox: false, hitWood: false, crackedWood: false, grabbedLog: false };
+      return { insideFirebox: false, hitWood: false, crackedWood: false, grabbedLog: false, grabbedDecor: false };
     }
 
-    // Only hook & drag logs when the Black Iron Fire Poker is equipped
-    if (this.poker.getTool() !== 'poker') {
+    if (tool !== 'poker') {
       this.grabbedLogId = null;
-      return { insideFirebox: true, hitWood: false, crackedWood: false, grabbedLog: false };
+      return { insideFirebox: true, hitWood: false, crackedWood: false, grabbedLog: false, grabbedDecor: false };
     }
 
     const hit = this.hitTestLogs(gx, gy, 0.5);
@@ -862,21 +1088,20 @@ export class FireplaceSimulation {
       this.grabbedLogId = hit.log.id;
       this.grabOffsetX = seg.midX - gx;
       this.grabOffsetY = seg.midY - gy;
-      // Stop momentum immediately while held by the poker hook
       hit.log.vx = 0;
       hit.log.vy = 0;
       hit.log.vSlope = 0;
-      return { insideFirebox: true, hitWood: true, crackedWood: false, grabbedLog: true };
+      return { insideFirebox: true, hitWood: true, crackedWood: false, grabbedLog: true, grabbedDecor: false };
     }
 
     this.grabbedLogId = null;
-    return { insideFirebox: true, hitWood: false, crackedWood: false, grabbedLog: false };
+    return { insideFirebox: true, hitWood: false, crackedWood: false, grabbedLog: false, grabbedDecor: false };
   }
 
   /**
-   * Moves the iron poker during click-and-hold; if a log or log part is grabbed, drags it smoothly.
+   * Moves the active stick during click-and-hold; drags either a hooked log (Poker) or a grabbed decoration (Monkey Hand).
    */
-  public dragPokerTo(normX: number, normY: number, dragActive: boolean): { movedLog: boolean } {
+  public dragPokerTo(normX: number, normY: number, dragActive: boolean): { movedLog: boolean; movedDecor: boolean } {
     this.unattendedSec = 0;
     const gx = normX * this.gridW;
     const gy = normY * this.gridH;
@@ -889,6 +1114,19 @@ export class FireplaceSimulation {
     this.lastDragGridY = gy;
 
     let movedLog = false;
+    let movedDecor = false;
+
+    if (this.poker.getTool() === 'monkey_hand' && this.grabbedDecorId !== null) {
+      const nextDx = clamp(this.grabDecorStartDx + (normX - this.grabDecorAnchorX), -0.62, 0.62);
+      const nextDy = clamp(this.grabDecorStartDy + (normY - this.grabDecorAnchorY), -0.62, 0.62);
+      this.decorOffsets = {
+        ...this.decorOffsets,
+        [this.grabbedDecorId]: { dx: nextDx, dy: nextDy },
+      };
+      movedDecor = true;
+      this.poker.moveTo(normX, normY, true);
+      return { movedLog: false, movedDecor: true };
+    }
 
     if (dragActive && this.grabbedLogId !== null) {
       const log = this.stackedLogs.find((l) => l.id === this.grabbedLogId);
@@ -906,7 +1144,6 @@ export class FireplaceSimulation {
         log.yFromBase = lerp(log.yFromBase, nextYFromBase, 0.72);
         log.vx = (dx / Math.max(1, cavityW)) * 18;
         log.vy = -dy * 14;
-        // Natural slight tilt as the iron poker pulls a log sideways
         log.slope = clamp(log.slope + dx * 0.14, -5.2, 5.2);
         log.vSlope = 0;
 
@@ -916,48 +1153,64 @@ export class FireplaceSimulation {
           this.nudgeOverlappingLogs(log, dx, dy);
           this.rebuildLogMask();
 
-          // Moving glowing wood stirs up sparks & airflow heat
-          if (Math.random() < 0.42) {
+          if (this.fireLit && Math.random() < 0.42) {
             this.embers.emitBurst(desiredMidX, Math.min(desiredMidY + 1, this.hearthY - 1.5), 2, this.getEmberBounds());
           }
-          this.flareBoost = clamp(this.flareBoost + 0.015, 0, 0.74);
+          if (this.fireLit) {
+            this.flareBoost = clamp(this.flareBoost + 0.015, 0, 0.74);
+          }
         }
       }
     }
 
     this.poker.moveTo(normX, normY, movedLog || (dragActive && this.grabbedLogId !== null));
-    return { movedLog };
+    return { movedLog, movedDecor };
   }
 
   /**
-   * Ends poker interaction: either releases a dragged log or executes a crisp stoke nudge jab.
+   * Ends pointer interaction: releases grabbed decor (persisting offsets), releases dragged log, or executes a poker stoke jab.
    */
   public endPokerInteraction(normX: number, normY: number, wasDrag: boolean): PokerActionResult {
     this.unattendedSec = 0;
     const grabbedId = this.grabbedLogId;
+    const grabbedDecor = this.grabbedDecorId;
     this.grabbedLogId = null;
+    this.grabbedDecorId = null;
+
+    if (this.poker.getTool() === 'monkey_hand') {
+      if (grabbedDecor !== null) {
+        this.onDecorOffsetsChange?.({ ...this.decorOffsets });
+      }
+      this.poker.release();
+      return {
+        insideFirebox: true,
+        hitWood: false,
+        crackedWood: false,
+        grabbedLog: false,
+        grabbedDecor: grabbedDecor !== null,
+      };
+    }
 
     if (this.poker.getTool() !== 'poker') {
-      // Gently retract roasting stick after hover/click without knocking logs
       this.poker.release();
-      return { insideFirebox: true, hitWood: false, crackedWood: false, grabbedLog: false };
+      return { insideFirebox: true, hitWood: false, crackedWood: false, grabbedLog: false, grabbedDecor: false };
     }
 
     if (wasDrag && grabbedId !== null) {
       const log = this.stackedLogs.find((l) => l.id === grabbedId);
       if (log) {
         this.careScore += 2.2;
-        // Clamp carry velocity gently so dropped log settles cleanly
         log.vx = clamp(log.vx * 0.35, -0.45, 0.45);
         log.vy = clamp(log.vy * 0.25, -6, 7);
-        const seg = this.getLogSegment(log);
-        this.embers.emitBurst(seg.midX, seg.midY, 7, this.getEmberBounds());
+        if (this.fireLit) {
+          const seg = this.getLogSegment(log);
+          this.embers.emitBurst(seg.midX, seg.midY, 7, this.getEmberBounds());
+        }
       }
       this.poker.release();
-      return { insideFirebox: true, hitWood: true, crackedWood: false, grabbedLog: true };
+      return { insideFirebox: true, hitWood: true, crackedWood: false, grabbedLog: true, grabbedDecor: false };
     }
 
-    // Quick click: execute iron fire poker stoke jab & physical wood nudge!
     this.poker.triggerJab();
     const res = this.stokeAt(normX, normY);
     this.poker.release();
@@ -998,7 +1251,7 @@ export class FireplaceSimulation {
     const cavityRight = this.gridW - this.sideWidth - 2;
 
     if (gx < cavityLeft || gx > cavityRight || gy > this.hearthY + 1) {
-      return { insideFirebox: false, hitWood: false, crackedWood: false, grabbedLog: false };
+      return { insideFirebox: false, hitWood: false, crackedWood: false, grabbedLog: false, grabbedDecor: false };
     }
 
     // Localized flame surge around the iron poker tip
@@ -1027,10 +1280,23 @@ export class FireplaceSimulation {
       hitWood = true;
       const log = directHit.log;
 
-      // Fracture heavily charred whole logs when poked firmly near their span!
-      if (!log.isPart && log.charAge > 0.52 && log.length >= 0.24 && Math.abs(directHit.hitT) < 0.72 && this.stackedLogs.length < 11) {
+      // Poking an ash third crumbles it cleanly into ash flakes -> null!
+      if (log.burnStage === 'ash_third') {
+        const seg = this.getLogSegment(log);
+        this.embers.emitPaperAsh(seg.midX, seg.midY, 9, this.getEmberBounds());
+        log.resource = Math.max(0, log.resource - 0.07);
+        if (log.resource <= 0.001) {
+          this.stackedLogs.splice(directHit.index, 1);
+        }
+      } else if (
+        // Fracture charred logs or burning-thirds logs cleanly into 3 separate thirds on fire!
+        !log.isPart &&
+        (log.burnStage === 'thirds_on_fire' || log.burnStage === 'charred_log') &&
+        log.length >= 0.22 &&
+        this.stackedLogs.length < 16
+      ) {
         crackedWood = true;
-        this.splitLogIntoParts(directHit.index, directHit.hitT);
+        this.breakLogIntoThirds(directHit.index, true);
       } else {
         // Apply physical nudge impulse + rotational torque based on where along the log hitbox it was poked
         const pokePushX = (gx > this.gridW * 0.5 ? -1 : 1) * 0.14 + (Math.random() - 0.5) * 0.22;
@@ -1059,75 +1325,100 @@ export class FireplaceSimulation {
     this.rebuildLogMask();
     this.careScore += hitWood ? 3.2 : 2.2;
     this.flareBoost = clamp(this.flareBoost + (hitWood ? 0.26 : 0.18), 0, 0.78);
-    this.embers.emitBurst(gx, Math.min(gy, this.hearthY - 1.5), crackedWood ? 24 : hitWood ? 18 : 13, this.getEmberBounds());
+    this.embers.emitBurst(gx, Math.min(gy, this.hearthY - 1.5), crackedWood ? 26 : hitWood ? 18 : 13, this.getEmberBounds());
 
-    return { insideFirebox: true, hitWood, crackedWood, grabbedLog: false };
+    return { insideFirebox: true, hitWood, crackedWood, grabbedLog: false, grabbedDecor: false };
   }
 
   /**
-   * Splits a charred log cleanly into two smaller glowing movable log parts.
+   * Step 4 of the wood burning lifecycle:
+   * Breaks a whole log down into three separate burning thirds (`separate_thirds`),
+   * each independently movable, glowing, and burning down through embers -> ash -> null.
    */
-  private splitLogIntoParts(index: number, hitT: number): void {
+  private breakLogIntoThirds(index: number, fromPoke: boolean): void {
     const parent = this.stackedLogs[index];
     if (!parent) return;
 
-    const splitRatio = clamp(0.5 + hitT * 0.18, 0.36, 0.64);
-    const leftLen = clamp(parent.length * splitRatio * 0.92, 0.12, 0.24);
-    const rightLen = clamp(parent.length * (1 - splitRatio) * 0.92, 0.12, 0.24);
+    const seg = this.getLogSegment(parent);
+    const thirdLen = clamp((parent.length / 3) * 0.94, 0.095, 0.155);
+    const thirdThick = clamp(parent.thickness * 0.84, 1.05, 1.75);
+    const offsetStep = parent.length * 0.315;
+    const popScale = fromPoke ? 1.0 : 0.55;
 
-    const leftPart: StackedLog = {
-      id: this.nextLogId++,
-      kind: parent.kind === 'birch_split' ? 'birch_split' : 'log_chunk',
-      isPart: true,
-      cx: clamp(parent.cx - parent.length * 0.26, -0.38, 0.34),
-      yFromBase: parent.yFromBase + 0.6,
-      vx: -0.26 - Math.random() * 0.16,
-      vy: 4.5 + Math.random() * 2.5,
-      length: leftLen,
-      thickness: clamp(parent.thickness * 0.82, 1.0, 1.8),
-      slope: clamp(parent.slope * 0.5 - 1.5, -4.5, 4.5),
-      vSlope: -9 - Math.random() * 5,
-      endSide: 1,
-      seed: parent.seed + 17,
-      charAge: clamp(parent.charAge * 0.9, 0.45, 0.92),
-      resource: parent.resource * splitRatio * 0.95,
-      burnRate: WOOD_BURN_RATES.log_chunk,
-    };
+    const offsets = [-1, 0, 1] as const;
+    const parts: StackedLog[] = offsets.map((slot, idx) => {
+      // Slight organic resource stagger so the 3 separate thirds transition naturally
+      const startRes = clamp(
+        Math.min(parent.resource, BURN_THRESHOLDS.BREAK_INTO_THIRDS) - 0.01 - idx * 0.012 + (Math.random() - 0.5) * 0.025,
+        BURN_THRESHOLDS.EMBERS_THIRD + 0.08,
+        BURN_THRESHOLDS.BREAK_INTO_THIRDS
+      );
 
-    const rightPart: StackedLog = {
-      id: this.nextLogId++,
-      kind: 'log_chunk',
-      isPart: true,
-      cx: clamp(parent.cx + parent.length * 0.26, -0.34, 0.38),
-      yFromBase: parent.yFromBase + 0.6,
-      vx: 0.26 + Math.random() * 0.16,
-      vy: 4.8 + Math.random() * 2.5,
-      length: rightLen,
-      thickness: clamp(parent.thickness * 0.82, 1.0, 1.8),
-      slope: clamp(parent.slope * 0.5 + 1.5, -4.5, 4.5),
-      vSlope: 9 + Math.random() * 5,
-      endSide: -1,
-      seed: parent.seed + 31,
-      charAge: clamp(parent.charAge * 0.9, 0.45, 0.92),
-      resource: parent.resource * (1 - splitRatio) * 0.95,
-      burnRate: WOOD_BURN_RATES.log_chunk,
-    };
+      const slotYOffset = -slot * parent.slope * 0.31;
+      const vxImpulse = slot === 0
+        ? (Math.random() - 0.5) * 0.12 * popScale
+        : slot * (0.20 + Math.random() * 0.12) * popScale;
+      const vyImpulse = (slot === 0 ? 3.2 : 2.4 + Math.random() * 1.6) * popScale;
 
-    this.stackedLogs.splice(index, 1, leftPart, rightPart);
+      return {
+        id: this.nextLogId++,
+        kind: 'log_chunk',
+        isPart: true,
+        burnStage: 'separate_thirds',
+        cx: clamp(parent.cx + slot * offsetStep, -0.40, 0.40),
+        yFromBase: Math.max(1.0, parent.yFromBase + slotYOffset + 0.35),
+        vx: vxImpulse,
+        vy: vyImpulse,
+        length: thirdLen * (0.94 + Math.random() * 0.12),
+        thickness: thirdThick * (0.92 + Math.random() * 0.14),
+        slope: clamp(parent.slope * 0.38 + slot * (0.9 + Math.random() * 0.8), -4.5, 4.5),
+        vSlope: (slot === 0 ? (Math.random() - 0.5) * 6 : slot * (6.5 + Math.random() * 4)) * popScale,
+        endSide: (slot <= 0 ? 1 : -1) as -1 | 1,
+        seed: parent.seed + 17 * (idx + 1),
+        charAge: clamp(Math.max(parent.charAge, 0.84), 0.84, 0.96),
+        resource: startRes,
+        burnRate: clamp(parent.burnRate * 1.28, 0.65, 1.75) * (0.92 + Math.random() * 0.16),
+        heatMult: parent.heatMult,
+        sparkMult: parent.sparkMult,
+        crackleMult: parent.crackleMult,
+      };
+    });
+
+    this.stackedLogs.splice(index, 1, ...parts);
+
+    // Emit sparks from both fracture seams along the breaking log
+    const bounds = this.getEmberBounds();
+    const seam1X = lerp(seg.x0, seg.x1, 1 / 3);
+    const seam1Y = lerp(seg.y0, seg.y1, 1 / 3);
+    const seam2X = lerp(seg.x0, seg.x1, 2 / 3);
+    const seam2Y = lerp(seg.y0, seg.y1, 2 / 3);
+    this.embers.emitBurst(seam1X, seam1Y, fromPoke ? 12 : 8, bounds);
+    this.embers.emitBurst(seam2X, seam2Y, fromPoke ? 12 : 8, bounds);
+    this.flareBoost = clamp(this.flareBoost + (fromPoke ? 0.16 : 0.10), 0, 0.82);
+
+    // Trigger natural wood-crack audio when a burning log breaks into thirds on its own
+    if (!fromPoke) {
+      const pan = clamp(parent.cx * 1.8, -0.8, 0.8);
+      this.onWoodBreak?.(pan);
+    }
   }
 
   /**
-   * Updates rigid-body settling, collisions, and per-log resource burn physics.
+   * Updates rigid-body settling, collisions, and the 7-step wood combustion lifecycle:
+   * log -> charred_log -> thirds_on_fire -> separate_thirds -> embers_third -> ash_third -> null.
    */
   private updateLogsPhysics(dt: number): boolean {
     let dirty = false;
     const { cavityW, center, baseY } = this.getCavityMetrics();
+    const emberBounds = this.getEmberBounds();
 
     // Sort by height so lower logs provide physical support for upper logs
     const sortedIndices = this.stackedLogs
       .map((l, idx) => ({ y: l.yFromBase, idx }))
       .sort((a, b) => a.y - b.y)
       .map((item) => item.idx);
+
+    const indicesToBreakIntoThirds: number[] = [];
 
     for (let s = 0; s < sortedIndices.length; s++) {
       const idx = sortedIndices[s];
@@ -1139,35 +1430,69 @@ export class FireplaceSimulation {
       // 1. Sample local fire heat at the log's position to drive realistic per-wood burn rate
       const gx = clamp(Math.round(center + log.cx * cavityW), this.sideWidth + 1, this.gridW - this.sideWidth - 2);
       const gy = clamp(Math.round(baseY - log.yFromBase), 2, this.hearthY - 1);
-      const localHeat = clamp(this.heat[gy * this.gridW + gx] + 0.35, 0.35, 1.25);
+      const localHeat = this.fireLit ? clamp(this.heat[gy * this.gridW + gx] + 0.38, 0.38, 1.32) : 0;
 
-      const prevCharBucket = Math.floor(log.charAge * 12);
-      const prevResBucket = Math.floor(log.resource * 12);
+      const prevCharBucket = Math.floor(log.charAge * 14);
+      const prevResBucket = Math.floor(log.resource * 24);
+      const prevStage = log.burnStage;
 
-      // Consume log wood resource proportional to wood archetype burn rate, local heat, and fire speed
-      const resourceDelta = 0.0052 * log.burnRate * localHeat * (0.45 + this.speed * 0.55) * dt;
-      log.resource = Math.max(0, log.resource - resourceDelta);
-      log.charAge = Math.min(1.0, log.charAge + resourceDelta * 1.45);
+      if (this.fireLit) {
+        // Consume wood resource steadily through all 7 burning stages;
+        // The ONE Ring makes the fire burn much hotter and consumes wood over 3x faster!
+        const ringBurnBoost = 1 + this.poker.getOneRingPower() * 2.35;
+        const stageSpeedMult =
+          log.burnStage === 'ash_third' ? 0.72 :
+          log.burnStage === 'embers_third' ? 0.85 :
+          log.burnStage === 'thirds_on_fire' ? 1.08 : 1.0;
 
-      if (Math.floor(log.charAge * 12) !== prevCharBucket || Math.floor(log.resource * 12) !== prevResBucket) {
-        dirty = true;
+        const resourceDelta =
+          0.0092 * log.burnRate * stageSpeedMult * ringBurnBoost * localHeat * (0.45 + this.speed * 0.55) * dt;
+        log.resource = Math.max(0, log.resource - resourceDelta);
+        log.charAge = Math.min(1.0, log.charAge + resourceDelta * 1.65);
+
+        // Advance burnStage cleanly along the 7-step lifecycle
+        if (!log.isPart && log.resource <= BURN_THRESHOLDS.BREAK_INTO_THIRDS && !isGrabbed) {
+          indicesToBreakIntoThirds.push(idx);
+        } else {
+          log.burnStage = computeBurnStage(log.isPart, log.resource);
+        }
+
+        if (
+          log.burnStage !== prevStage ||
+          Math.floor(log.charAge * 14) !== prevCharBucket ||
+          Math.floor(log.resource * 24) !== prevResBucket
+        ) {
+          dirty = true;
+        }
+
+        // Stage & wood-type specific ambient particles (Pine/Birch shower bright sparks, Ash sheds flakes)
+        if (log.burnStage === 'ash_third' && Math.random() < dt * 1.6 * this.speed) {
+          const seg = this.getLogSegment(log);
+          this.embers.emitPaperAsh(seg.midX + (Math.random() - 0.5) * seg.halfLen, seg.midY - 0.5, 1, emberBounds);
+        } else if (
+          (log.burnStage === 'thirds_on_fire' || log.burnStage === 'separate_thirds' || log.sparkMult > 1.5) &&
+          Math.random() < dt * 1.15 * log.sparkMult * this.speed
+        ) {
+          const seg = this.getLogSegment(log);
+          this.embers.emitBurst(seg.midX + (Math.random() - 0.5) * seg.halfLen, seg.midY - 0.5, 1, emberBounds);
+        }
       }
 
       if (isGrabbed) continue;
 
       // 2. Compute resting support height from hearth floor + logs physically underneath
-      const effThick = log.thickness * (0.68 + 0.32 * clamp(log.resource, 0, 1));
-      let supportY = Math.max(0.85, effThick * 0.52);
+      const { effThickness: effThick, effLength } = this.getEffectiveDimensions(log);
+      let supportY = Math.max(0.7, effThick * 0.52);
 
       for (let k = 0; k < s; k++) {
         const below = this.stackedLogs[sortedIndices[k]];
         if (!below || below.id === this.grabbedLogId) continue;
+        const belowDims = this.getEffectiveDimensions(below);
         const horizGap = Math.abs(log.cx - below.cx);
-        const spanSum = (log.length + below.length) * 0.38;
+        const spanSum = (effLength + belowDims.effLength) * 0.38;
         if (horizGap < spanSum) {
           const overlapRatio = 1 - horizGap / Math.max(0.05, spanSum);
-          const belowThick = below.thickness * (0.68 + 0.32 * clamp(below.resource, 0, 1));
-          const candidateY = below.yFromBase + (belowThick + effThick) * (0.48 + overlapRatio * 0.16);
+          const candidateY = below.yFromBase + (belowDims.effThickness + effThick) * (0.48 + overlapRatio * 0.16);
           if (candidateY > supportY) {
             supportY = Math.min(candidateY, 10.5);
           }
@@ -1189,7 +1514,7 @@ export class FireplaceSimulation {
         log.slope = clamp(log.slope + log.vSlope * dt, -5.4, 5.4);
 
         // Keep inside firebox side walls
-        const margin = log.length * 0.48;
+        const margin = effLength * 0.48;
         const minCx = -0.45 + margin;
         const maxCx = 0.45 - margin;
         if (log.cx < minCx) {
@@ -1203,9 +1528,12 @@ export class FireplaceSimulation {
         // Land & settle on supporting wood or glowing ember floor
         if (log.yFromBase <= supportY) {
           if (log.vy < -5.5) {
-            // Tiny landing ember scatter when a nudged/dropped log hits the coals
             const seg = this.getLogSegment(log);
-            this.embers.emitBurst(seg.midX, seg.midY + 0.5, 4, this.getEmberBounds());
+            if (log.burnStage === 'ash_third') {
+              this.embers.emitPaperAsh(seg.midX, seg.midY, 4, emberBounds);
+            } else {
+              this.embers.emitBurst(seg.midX, seg.midY + 0.5, 4, emberBounds);
+            }
           }
           log.yFromBase = supportY;
           log.vy = log.vy < -2.2 ? -log.vy * 0.16 : 0;
@@ -1223,18 +1551,24 @@ export class FireplaceSimulation {
       }
     }
 
-    // 4. Burn completely consumed logs down into the coal bed (keep at least 2 smoldering chunks)
+    // 4. Execute automatic Step 4 breakdown (from highest index down so splicing stays aligned)
+    if (indicesToBreakIntoThirds.length > 0) {
+      indicesToBreakIntoThirds.sort((a, b) => b - a);
+      for (let i = 0; i < indicesToBreakIntoThirds.length; i++) {
+        this.breakLogIntoThirds(indicesToBreakIntoThirds[i], false);
+      }
+      dirty = true;
+    }
+
+    // 5. Step 7 (null): Completely consumed ash thirds vanish cleanly into gentle ash flakes
     for (let i = this.stackedLogs.length - 1; i >= 0; i--) {
       const log = this.stackedLogs[i];
       if (log.id === this.grabbedLogId) continue;
-      if (log.resource <= 0.04 && this.stackedLogs.length > 2) {
+      if (log.isPart && log.resource <= 0.001) {
         const seg = this.getLogSegment(log);
-        this.embers.emitBurst(seg.midX, seg.midY, 8, this.getEmberBounds());
+        this.embers.emitPaperAsh(seg.midX, seg.midY, 7, emberBounds);
         this.stackedLogs.splice(i, 1);
         dirty = true;
-      } else if (log.resource <= 0.04) {
-        // Keep final basal embers smoldering warmly
-        log.resource = 0.06;
       }
     }
 
@@ -1242,7 +1576,8 @@ export class FireplaceSimulation {
   }
 
   /**
-   * Rasterizes the glowing coal bed and every stacked whole log, split log, and log part.
+   * Rasterizes the glowing coal bed and every stacked log / third across all 6 visual burn stages:
+   * log -> charred_log -> thirds_on_fire -> separate_thirds -> embers_third -> ash_third (-> null).
    */
   private rebuildLogMask(): void {
     const w = this.gridW;
@@ -1272,14 +1607,15 @@ export class FireplaceSimulation {
       }
     }
 
-    // 2. Render each stacked log & log part bottom-to-top
+    // 2. Render each stacked log & log third bottom-to-top
     const sorted = [...this.stackedLogs].sort((a, b) => a.yFromBase - b.yFromBase);
 
     for (let i = 0; i < sorted.length; i++) {
       const log = sorted[i];
       const seg = this.getLogSegment(log);
-      const effThick = log.thickness * (0.68 + 0.32 * clamp(log.resource, 0, 1));
+      const { effThickness: effThick } = this.getEffectiveDimensions(log);
       const steps = Math.max(Math.abs(seg.x1 - seg.x0), Math.abs(seg.y1 - seg.y0)) * 2;
+      const stage = log.burnStage;
 
       for (let s = 0; s <= steps; s++) {
         const f = s / Math.max(1, steps);
@@ -1290,7 +1626,12 @@ export class FireplaceSimulation {
         const isFarTip = (log.endSide === -1 && f > 0.92) || (log.endSide === 1 && f < 0.08);
 
         let localHalfH = effThick;
-        if (log.kind === 'split_wedge') {
+        if (stage === 'ash_third') {
+          // Low crumbly mounded ash profile
+          localHalfH = effThick * (0.62 + 0.46 * Math.sin(f * Math.PI));
+        } else if (stage === 'embers_third') {
+          localHalfH = effThick * (0.72 + 0.34 * Math.sin(f * Math.PI));
+        } else if (log.kind === 'split_wedge') {
           localHalfH = effThick * (0.76 + 0.34 * (log.endSide === -1 ? 1 - f : f));
         } else if (log.kind === 'charred_knot') {
           localHalfH = effThick * (0.84 + 0.26 * Math.sin(f * Math.PI * 2.5 + log.seed));
@@ -1298,6 +1639,14 @@ export class FireplaceSimulation {
           localHalfH = effThick * (0.8 + 0.28 * Math.sin(f * Math.PI));
         } else if (isFarTip) {
           localHalfH *= 0.72;
+        }
+
+        // Slight notch at the two 1/3 fracture seams when in thirds_on_fire
+        const distToSeam1 = Math.abs(f - 1 / 3);
+        const distToSeam2 = Math.abs(f - 2 / 3);
+        const minSeamDist = Math.min(distToSeam1, distToSeam2);
+        if (stage === 'thirds_on_fire' && minSeamDist < 0.055) {
+          localHalfH *= 0.84;
         }
 
         const rTop = Math.round(-localHalfH);
@@ -1311,67 +1660,150 @@ export class FireplaceSimulation {
 
           let mat = 3;
 
-          if (isNearCutEnd && ty > rTop && ty < rBot) {
-            mat = 5;
-          } else if (vNorm >= 0.84) {
-            mat = grain > 0.35 ? 1 : 6;
-          } else if (log.kind === 'split_wedge') {
-            if (ty === rTop) {
-              mat = log.charAge > 0.65 ? 2 : 4;
-            } else if (vNorm < 0.56) {
-              mat = 4;
-            } else if (vNorm < 0.76) {
-              mat = grain > 0.72 ? 6 : 2;
-            } else {
-              mat = 6;
+          if (stage === 'ash_third') {
+            // Step 6: Pale flaky grey-white ash third with faint dying ember core while resource > 0.045
+            const ashFrac = clamp(log.resource / BURN_THRESHOLDS.ASH_THIRD, 0, 1);
+            // Crumble away edges as ash approaches 0 -> null
+            if (ashFrac < 0.45 && grain > ashFrac * 2.15 + 0.12) {
+              continue;
             }
-          } else if (log.kind === 'split_plank') {
-            if (ty === rTop) {
-              mat = 2;
-            } else if (vNorm < 0.68) {
-              mat = grain > 0.82 ? 3 : 4;
+            if (ashFrac > 0.48 && vNorm > 0.55 && grain > 0.80) {
+              mat = 6; // faint final glowing fleck underneath cooling ash
             } else {
-              mat = 6;
+              mat = 8; // crisp pale flaky grey-white ash
             }
-          } else if (log.kind === 'birch_split') {
-            if (ty === rTop) {
-              mat = grain > 0.68 ? 2 : 7;
-            } else if (vNorm < 0.55) {
-              const isLenticel = grain > 0.78 && (ix + log.seed) % 3 !== 0;
-              mat = isLenticel ? 2 : 7;
-            } else if (vNorm < 0.78) {
-              mat = 4;
+          } else if (stage === 'embers_third') {
+            // Step 5: Glowing incandescent ember third pulsing across the whole chunk
+            const emberFrac = clamp(
+              (log.resource - BURN_THRESHOLDS.ASH_THIRD) /
+                (BURN_THRESHOLDS.EMBERS_THIRD - BURN_THRESHOLDS.ASH_THIRD),
+              0,
+              1
+            );
+            if (emberFrac < 0.35 && ty === rTop && grain > 0.52) {
+              mat = 8; // white ash dust beginning to coat top of dying ember
+            } else if (grain > 0.78 && ty === rTop) {
+              mat = 2; // sparse blackened char fleck
+            } else if (vNorm > 0.42 || grain > 0.34) {
+              mat = 1; // bright glowing incandescent coal core
             } else {
-              mat = 6;
+              mat = 6; // intense orange-red ember fissure
             }
-          } else if (log.kind === 'charred_knot') {
-            const isCrack = hash2(ix + log.seed, Math.floor(iy / 2)) > 0.75;
-            if (ty === rTop) {
-              mat = 2;
-            } else if (isCrack && vNorm > 0.25) {
-              mat = 6;
+          } else if (stage === 'separate_thirds') {
+            if (log.kind === 'coal') {
+              // Xmas lump coal: glossy jet-black anthracite heating up into searing orange-red veins
+              const coalHeatProg = clamp((0.42 - log.resource) / 0.18, 0, 1);
+              if (vNorm >= 0.72 || (grain > 0.72 - coalHeatProg * 0.44)) {
+                mat = grain > 0.5 ? 1 : 6;
+              } else {
+                mat = 10; // glossy black anthracite lump coal
+              }
             } else {
-              mat = vNorm < 0.52 ? 2 : 3;
+              // Step 4: Broken separate wood third actively engulfed in flames!
+              const isEndEdge = f < 0.18 || f > 0.82;
+              if (ty === rTop && grain > 0.32) {
+                mat = 9;
+              } else if (isEndEdge && grain > 0.28) {
+                mat = grain > 0.58 ? 9 : 6;
+              } else if (vNorm >= 0.74) {
+                mat = grain > 0.36 ? 1 : 9;
+              } else if (grain > 0.62) {
+                mat = 6;
+              } else {
+                mat = 2;
+              }
             }
-          } else if (log.kind === 'log_chunk') {
-            // Broken glowing split wood piece with exposed heartwood & hot ember fissures
-            if (ty === rTop) {
-              mat = 2;
-            } else if (vNorm < 0.48) {
-              mat = log.charAge > 0.72 ? 2 : 4;
+          } else if (stage === 'thirds_on_fire') {
+            // Step 3: Whole log visibly split into three blazing thirds along 1/3 and 2/3 fracture seams
+            const isSeamCore = minSeamDist < 0.052;
+            const isSeamBorder = minSeamDist < 0.10;
+            if (isSeamCore) {
+              mat = 9; // intense incandescent flame seam carving the log into thirds
+            } else if (isSeamBorder && grain > 0.32) {
+              mat = grain > 0.62 ? 9 : 6;
+            } else if (ty === rTop && grain > 0.48) {
+              mat = 9; // flames dancing along top of all three thirds
+            } else if (vNorm >= 0.76) {
+              mat = grain > 0.38 ? 1 : 6;
+            } else if (grain > 0.66) {
+              mat = 6; // bright ember fissures spreading through each third
             } else {
-              mat = grain > 0.45 ? 6 : 3;
+              mat = 2; // blackened charcoal skin
+            }
+          } else if (stage === 'charred_log') {
+            // Step 2: Deeply blackened alligator-charcoal whole log with hot underside cracks
+            const charDepth = clamp(
+              (BURN_THRESHOLDS.CHARRED_LOG - log.resource) /
+                (BURN_THRESHOLDS.CHARRED_LOG - BURN_THRESHOLDS.THIRDS_ON_FIRE),
+              0,
+              1
+            );
+            if (vNorm >= 0.82) {
+              mat = grain > 0.42 ? 1 : 6;
+            } else if (vNorm >= 0.56 && grain > 0.68 - charDepth * 0.22) {
+              mat = 6; // smoldering orange crack creeping upward
+            } else if (isNearCutEnd && ty > rTop && ty < rBot && charDepth < 0.55) {
+              mat = grain > 0.5 ? 2 : 5;
+            } else if (charDepth < 0.45 && grain > 0.72 && vNorm < 0.45) {
+              mat = log.kind === 'birch_split' ? 7 : 3; // last remnants of scorched bark
+            } else {
+              mat = 2; // dark charcoal crust
             }
           } else {
-            // round_oak
-            if (ty === rTop) {
-              mat = 2;
-            } else if (vNorm < 0.45) {
-              mat = grain > 0.55 ? 2 : 3;
-            } else if (vNorm < 0.78) {
-              mat = grain > 0.82 ? 6 : 3;
+            // Step 1: Fresh intact whole / split log (log)
+            if (isNearCutEnd && ty > rTop && ty < rBot) {
+              mat = 5;
+            } else if (vNorm >= 0.86) {
+              mat = grain > 0.42 ? 1 : 6;
+            } else if (log.kind === 'split_wedge') {
+              if (ty === rTop) {
+                mat = 4;
+              } else if (vNorm < 0.58) {
+                mat = 4;
+              } else if (vNorm < 0.78) {
+                mat = grain > 0.76 ? 6 : 2;
+              } else {
+                mat = 6;
+              }
+            } else if (log.kind === 'split_plank') {
+              if (ty === rTop) {
+                mat = 2;
+              } else if (vNorm < 0.70) {
+                mat = grain > 0.82 ? 3 : 4;
+              } else {
+                mat = 6;
+              }
+            } else if (log.kind === 'birch_split') {
+              if (ty === rTop) {
+                mat = grain > 0.72 ? 2 : 7;
+              } else if (vNorm < 0.58) {
+                const isLenticel = grain > 0.78 && (ix + log.seed) % 3 !== 0;
+                mat = isLenticel ? 2 : 7;
+              } else if (vNorm < 0.80) {
+                mat = 4;
+              } else {
+                mat = 6;
+              }
+            } else if (log.kind === 'charred_knot') {
+              const isCrack = hash2(ix + log.seed, Math.floor(iy / 2)) > 0.78;
+              if (ty === rTop) {
+                mat = 2;
+              } else if (isCrack && vNorm > 0.35) {
+                mat = 6;
+              } else {
+                mat = vNorm < 0.52 ? 2 : 3;
+              }
             } else {
-              mat = 6;
+              // round_oak
+              if (ty === rTop) {
+                mat = 2;
+              } else if (vNorm < 0.48) {
+                mat = grain > 0.55 ? 2 : 3;
+              } else if (vNorm < 0.80) {
+                mat = grain > 0.84 ? 6 : 3;
+              } else {
+                mat = 6;
+              }
             }
           }
 
@@ -1391,15 +1823,18 @@ export class FireplaceSimulation {
     }
 
     // Active fire-care progression: steadily reward keeping a tended, healthy fire burning
-    if (this.unattendedSec < 22 && this.fuel >= 0.44) {
+    if (this.fireLit && this.unattendedSec < 22 && this.fuel >= 0.44) {
       this.careScore += safeDt * 0.48;
     }
 
+    const activeWoodCount = this.stackedLogs.filter((l) => l.burnStage !== 'ash_third').length;
     const shouldAutoReplenish =
+      this.fireLit &&
       this.autoLogCooldownSec <= 0 &&
       this.fallingLogs.length === 0 &&
-      ((this.unattendedSec >= 18 && (this.fuel < 0.48 || this.stackedLogs.length <= 3)) ||
-        (this.unattendedSec >= 38 && this.fuel < 0.64 && this.stackedLogs.length < 6));
+      ((activeWoodCount === 0 && this.unattendedSec >= 5) ||
+        (this.unattendedSec >= 18 && (this.fuel < 0.48 || activeWoodCount <= 3)) ||
+        (this.unattendedSec >= 38 && this.fuel < 0.64 && activeWoodCount < 6));
 
     if (shouldAutoReplenish) {
       this.addWood(true);
@@ -1428,15 +1863,16 @@ export class FireplaceSimulation {
         fl.y = fl.targetY;
         this.embers.emitBurst(fl.x, fl.targetY - 1, 20, this.getEmberBounds());
 
-        if (this.stackedLogs.length >= 10) {
-          // Retire the most depleted non-grabbed log to keep the hearth stack clean
+        if (this.stackedLogs.length >= 18) {
+          // Prefer retiring ash_third or lowest-resource non-grabbed piece to keep stack clean
           let lowestIdx = 0;
-          let lowestRes = Infinity;
+          let lowestScore = Infinity;
           for (let j = 0; j < this.stackedLogs.length; j++) {
             const candidate = this.stackedLogs[j];
             if (candidate.id === this.grabbedLogId) continue;
-            if (candidate.resource < lowestRes) {
-              lowestRes = candidate.resource;
+            const score = candidate.burnStage === 'ash_third' ? candidate.resource - 1 : candidate.resource;
+            if (score < lowestScore) {
+              lowestScore = score;
               lowestIdx = j;
             }
           }
@@ -1560,13 +1996,13 @@ export class FireplaceSimulation {
           this.onStickFx?.('voodoo', pan);
         }
       } else if (activeTool === 'one_ring') {
-        if (Math.random() < safeDt * 9.0) {
-          this.embers.emitMagicSparkles(pxGrid, pyGrid, 2, emberBounds, [255, 198, 56]);
+        if (Math.random() < safeDt * 12.0) {
+          this.embers.emitMagicSparkles(pxGrid, pyGrid, 2, emberBounds, [255, 178, 40]);
         }
-        if (Math.random() < safeDt * 2.0) {
+        if (Math.random() < safeDt * 2.2) {
           this.onStickFx?.('one_ring', pan);
         }
-      } else {
+      } else if (activeTool !== 'monkey_hand') {
         // Marshmallow, wiener, s'mores, rat sizzle over the flames!
         if (Math.random() < safeDt * 4.5) {
           this.onStickFx?.('sizzle', pan);
@@ -1575,6 +2011,90 @@ export class FireplaceSimulation {
           this.embers.emitBurst(pxGrid, pyGrid, 1, emberBounds);
         }
       }
+    }
+
+    // Monkey Hand decoration burning: any decoration held OR placed directly inside active flames chars & burns to zero!
+    if (this.fireLit && this.liveHeat > 0.22) {
+      const boxes = this.decorRenderer.getHitBoxes(
+        this.viewportW,
+        this.viewportH,
+        {
+          gridW: this.gridW,
+          gridH: this.gridH,
+          sideWidth: this.sideWidth,
+          hearthY: this.hearthY,
+        },
+        this.decorState,
+        this.decorOffsets
+      );
+
+      for (const box of boxes) {
+        const isBeingHeld = this.grabbedDecorId === box.id;
+        const hasBeenMoved = Boolean(this.decorOffsets[box.id]);
+        // Only decorations touched/moved by the Monkey Hand can enter the fire and burn!
+        if (!isBeingHeld && !hasBeenMoved) continue;
+
+        const dgx = clamp(Math.round(box.cx * this.gridW), 0, this.gridW - 1);
+        const dgy = clamp(Math.round(box.cy * this.gridH), 0, this.gridH - 1);
+        const decorLocalHeat = this.heat[dgy * this.gridW + dgx] || 0;
+        const inFireCavity =
+          dgx > this.sideWidth &&
+          dgx < this.gridW - 1 - this.sideWidth &&
+          dgy > 5 &&
+          dgy < this.hearthY;
+
+        if (inFireCavity && decorLocalHeat > 0.22) {
+          const prevBurn = this.decorBurnProgress[box.id] ?? 0;
+          const nextBurn = prevBurn + safeDt * (0.28 + decorLocalHeat * 0.26);
+          this.decorBurnProgress[box.id] = nextBurn;
+
+          if (Math.random() < safeDt * 10) {
+            this.embers.emitBurst(dgx, dgy, 2, emberBounds);
+            this.embers.emitPaperAsh(dgx, dgy - 1, 1, emberBounds);
+          }
+          if (Math.random() < safeDt * 3.5) {
+            this.onStickFx?.('sizzle', clamp((box.cx - 0.5) * 1.4, -0.8, 0.8));
+          }
+
+          if (nextBurn >= 1.0) {
+            // Burned to zero! Burst into sparks + ash and trigger 5x respawn penalty
+            this.embers.emitBurst(dgx, dgy, 22, emberBounds);
+            this.embers.emitPaperAsh(dgx, dgy, 14, emberBounds);
+            this.flareBoost = clamp(this.flareBoost + 0.35, 0, 0.88);
+            delete this.decorBurnProgress[box.id];
+            const nextOffsets = { ...this.decorOffsets };
+            delete nextOffsets[box.id];
+            this.decorOffsets = nextOffsets;
+            if (this.grabbedDecorId === box.id) {
+              this.grabbedDecorId = null;
+            }
+            this.onDecorOffsetsChange?.(nextOffsets);
+            this.onDecorBurned?.(box.id);
+          }
+        } else if (this.decorBurnProgress[box.id]) {
+          // Cool down slightly if pulled back out of the flames before burning to zero
+          this.decorBurnProgress[box.id] = Math.max(0, (this.decorBurnProgress[box.id] ?? 0) - safeDt * 0.08);
+          if (this.decorBurnProgress[box.id] === 0) {
+            delete this.decorBurnProgress[box.id];
+          }
+        }
+      }
+    }
+
+    // Update Pixel Santa chimney cameo event!
+    const santaRes = this.santa.update(safeDt, this.fireLit && this.liveHeat > 0.24);
+    if (santaRes.eventTriggered === 'fart') {
+      const fgx = clamp(Math.round(santaRes.fartXNorm * this.gridW), emberBounds.cavityLeft + 2, emberBounds.cavityRight - 2);
+      const fgy = clamp(Math.round(santaRes.fartYNorm * this.gridH), 4, this.hearthY - 3);
+      // Green-yellow gas puff + comedic methane flame surge!
+      this.embers.emitBurst(fgx, fgy, 18, emberBounds, [182, 236, 72]);
+      this.flareBoost = clamp(this.flareBoost + 0.46, 0, 0.92);
+      this.onSantaEvent?.('fart', santaRes.pan);
+    } else if (santaRes.eventTriggered === 'laugh') {
+      const ngx = clamp(Math.round(santaRes.noseXNorm * this.gridW), emberBounds.cavityLeft + 2, emberBounds.cavityRight - 2);
+      const ngy = clamp(Math.round(santaRes.noseYNorm * this.gridH), 4, this.hearthY - 4);
+      this.embers.emitMagicSparkles(ngx, ngy, 10, emberBounds, [255, 232, 122]);
+      this.onSantaEvent?.('laugh', santaRes.pan);
     }
 
     this.computeLightMap();
@@ -1589,7 +2109,26 @@ export class FireplaceSimulation {
     const cavityW = Math.max(10, cavityRight - cavityLeft + 1);
     const center = (cavityLeft + cavityRight) * 0.5;
 
-    const effectiveFuel = clamp(this.fuel + this.flareBoost * 0.55, 0.2, 1.2);
+    // When the fireplace is turned OFF, rapidly cool all heat cells to 0
+    if (!this.fireLit) {
+      for (let i = 0; i < this.heat.length; i++) {
+        this.heat[i] = Math.max(0, this.heat[i] - dt * 2.8);
+      }
+      this.liveHeat = lerp(this.liveHeat, 0, clamp(dt * 4.5, 0, 1));
+      return;
+    }
+
+    const ringPower = this.poker.getOneRingPower();
+    const ringTip = this.poker.getNormalizedTip();
+    const ringGX = clamp(ringTip.x * w, cavityLeft + 1, cavityRight - 1);
+    const ringGY = clamp(ringTip.y * this.gridH, 4, this.hearthY - 2);
+
+    // One Ring makes the fire burn noticeably hotter; wood profiles also shape flame intensity!
+    const effectiveFuel = clamp(
+      (this.fuel * this.activeHeatMult) + this.flareBoost * 0.55 + ringPower * 0.36,
+      0.2,
+      1.35
+    );
 
     // 1. Inject dynamic high-contrast thermal plumes along coals & stacked logs
     for (let x = cavityLeft; x <= cavityRight; x++) {
@@ -1610,7 +2149,7 @@ export class FireplaceSimulation {
       const baseHeat = clamp(
         (0.42 + effectiveFuel * 0.62) * edgeFalloff * (0.48 + plumeEnergy * 0.56) * (0.76 + noiseJitter * 0.44),
         0,
-        1.25
+        1.28
       );
 
       const yBase = this.hearthY - 1;
@@ -1620,9 +2159,20 @@ export class FireplaceSimulation {
       for (let y = Math.max(6, this.hearthY - 18); y < this.hearthY; y++) {
         const idx = y * w + x;
         const mask = this.logMask[idx];
-        if (mask === 1 || mask === 6) {
+        if (mask === 9) {
+          // Active flaming thirds seam / burning third injects vigorous flame tongues directly upward
+          const flamePulse = 0.80 + 0.36 * smoothNoise2D(x * 0.42 + this.simTime * 3.1, y * 0.42);
+          const seamHeat = clamp((0.84 + effectiveFuel * 0.42) * flamePulse, 0, 1.24);
+          this.heat[idx] = Math.max(this.heat[idx], seamHeat);
+          if (y > 2) {
+            this.heat[(y - 1) * w + x] = Math.max(this.heat[(y - 1) * w + x], seamHeat * 0.96);
+          }
+        } else if (mask === 1 || mask === 6) {
           const emberPulse = 0.72 + 0.36 * smoothNoise2D(x * 0.36 + this.simTime * 1.6, y * 0.36);
           this.heat[idx] = Math.max(this.heat[idx], clamp((0.68 + effectiveFuel * 0.48) * emberPulse, 0, 1.2));
+        } else if (mask === 8) {
+          // Spent ash third emits no flame heat
+          continue;
         } else if (mask !== 0) {
           if (y > 2 && this.logMask[(y - 1) * w + x] === 0) {
             const topHeat = baseHeat * (mask === 2 ? 0.94 : 1.02);
@@ -1648,9 +2198,23 @@ export class FireplaceSimulation {
 
         const nSwirl = fbm2D(x * 0.15 + 3.1, y * 0.14 + this.simTime * 2.6) - 0.5;
         const nGust = Math.sin(this.simTime * 1.85 + y * 0.21) * 0.19;
-        const swayX = nSwirl * 1.5 + nGust - nx * chimneyPull;
+        let swayX = nSwirl * 1.5 + nGust - nx * chimneyPull;
+        let rise = 0.92 + fbm2D(x * 0.21, y * 0.18 + this.simTime * 3.2) * 0.52;
 
-        const rise = 0.92 + fbm2D(x * 0.21, y * 0.18 + this.simTime * 3.2) * 0.52;
+        // The ONE Ring draws all heat & flames powerfully inward toward itself!
+        let ringBoost = 0;
+        if (ringPower > 0.02) {
+          const toRingX = ringGX - x;
+          const toRingY = ringGY - y;
+          const distToRing = Math.hypot(toRingX, toRingY);
+          const pullFalloff = Math.exp(-(distToRing * distToRing) / 140);
+          // Positive velocity toward ring means sampling from further away opposite the ring
+          swayX += clamp(toRingX * 0.24, -2.4, 2.4) * ringPower * (0.35 + pullFalloff * 0.85);
+          rise += clamp(-toRingY * 0.16, -1.2, 1.8) * ringPower * (0.25 + pullFalloff * 0.75);
+          if (distToRing < 4.5) {
+            ringBoost = (1 - distToRing / 4.5) * 0.34 * ringPower;
+          }
+        }
 
         const srcX = clamp(x - swayX, cavityLeft, cavityRight);
         const srcY = clamp(y + rise, 0, this.hearthY - 1);
@@ -1690,7 +2254,7 @@ export class FireplaceSimulation {
         const nextVal =
           y === this.hearthY - 1
             ? Math.max(advected, this.heat[y * w + x] * 0.92)
-            : Math.max(0, advected - cooling);
+            : clamp(advected - cooling + ringBoost, 0, 1.32);
         this.heatNext[y * w + x] = nextVal;
 
         if (y > 4 && y < this.hearthY - 4) {
@@ -1763,12 +2327,15 @@ export class FireplaceSimulation {
     const lightG = themeLight[1] / 118;
     const lightB = themeLight[2] / 42;
     const isClassic = this.magicTheme === 'classic';
+    const ringPower = this.poker.getOneRingPower();
+    const roomDarkMult = 1 - ringPower * 0.72;
+    const fireOffDim = this.fireLit ? 1.0 : 0.42;
 
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const idx = y * w + x;
         const pIdx = idx * 4;
-        const light = clamp(this.lightMap[idx] * globalFlicker, 0, 1);
+        const light = clamp(this.lightMap[idx] * globalFlicker * (1 - ringPower * 0.45), 0, 1);
 
         let r = 11;
         let g = 7;
@@ -1932,9 +2499,45 @@ export class FireplaceSimulation {
               r = lerp(88, 226, fresh) * fireTint * tex;
               g = lerp(42, 184, fresh) * fireTint * tex;
               b = lerp(28, 146, fresh) * fireTint * tex;
+            } else if (logMat === 8) {
+              // Crisp flaky grey-white spent wood ash (ash_third) subtly catching ambient firelight
+              const ashGrain = 0.78 + hash2(x * 13, y * 17) * 0.44;
+              const flake = ((x + y * 2) % 3 === 0) ? 1.12 : 0.92;
+              const baseAsh = 148 * ashGrain * flake;
+              const ambientWarm = clamp(light * 0.24, 0, 0.26);
+              r = baseAsh + ambientWarm * (isClassic ? 58 : themeLight[0] * 0.28);
+              g = baseAsh * 0.97 + ambientWarm * (isClassic ? 32 : themeLight[1] * 0.26);
+              b = baseAsh * 0.98 + ambientWarm * (isClassic ? 24 : themeLight[2] * 0.28);
+            } else if (logMat === 9) {
+              // Active flaming thirds fracture seam & fire-engulfed wood thirds
+              const flameHeat = clamp(0.72 + coalIntensity * 0.32 + emberNoise * 0.22, 0.62, 1.06);
+              const [fr, fg, fb] = sampleFireColor(flameHeat, this.magicTheme, this.simTime, xNorm);
+              r = fr;
+              g = fg;
+              b = fb;
+              bData[pIdx] = clamp(fr * 0.82, 0, 255);
+              bData[pIdx + 1] = clamp(fg * 0.72, 0, 255);
+              bData[pIdx + 2] = clamp(fb * (isClassic ? 0.32 : 0.76), 0, 255);
+              bData[pIdx + 3] = 255;
+            } else if (logMat === 10) {
+              // Glossy jet-black anthracite Xmas coal chunk with sharp specular mineral glints
+              const glint = hash2(x * 19, y * 23) > 0.78 ? 1.8 : 1.0;
+              const coalRim = clamp(light * 0.42 + cellHeat * 0.25, 0, 0.7);
+              r = (18 * glint + coalRim * 46) * tex;
+              g = (17 * glint + coalRim * 22) * tex;
+              b = (22 * glint + coalRim * 14) * tex;
             }
 
-            if (logMat !== 1 && cellHeat > 0.90) {
+            if (!this.fireLit && (logMat === 1 || logMat === 6 || logMat === 9)) {
+              // Cooled dark charcoal when fire is turned OFF
+              r = 24 * tex;
+              g = 18 * tex;
+              b = 20 * tex;
+              bData[pIdx] = 0;
+              bData[pIdx + 1] = 0;
+              bData[pIdx + 2] = 0;
+              bData[pIdx + 3] = 0;
+            } else if (logMat !== 1 && logMat !== 8 && logMat !== 9 && cellHeat > 0.90) {
               const [fr, fg, fb] = sampleFireColor(cellHeat, this.magicTheme, this.simTime, xNorm);
               const lick = clamp((cellHeat - 0.90) * 3.8, 0, 0.52);
               r = lerp(r, fr, lick);
@@ -1942,6 +2545,29 @@ export class FireplaceSimulation {
               b = lerp(b, fb, lick);
             }
           }
+        }
+
+        // Apply ambient room dimming when fire is OFF, or dramatic high-contrast Shadow World darkening for The ONE Ring!
+        const isWallOrFloor = y >= this.hearthY || x <= this.sideWidth || x >= w - 1 - this.sideWidth;
+        if (isWallOrFloor) {
+          r *= roomDarkMult * fireOffDim;
+          g *= roomDarkMult * fireOffDim;
+          b *= roomDarkMult * fireOffDim;
+        } else if (!this.fireLit) {
+          r *= 0.65;
+          g *= 0.65;
+          b *= 0.72;
+        }
+
+        if (ringPower > 0.02) {
+          // Crush shadows deeply while making bright fiery highlights blaze sharper (high contrast!)
+          const lum = (r * 0.299 + g * 0.587 + b * 0.114) / 255;
+          const contrastScale = lum < 0.38
+            ? 1 - ringPower * (0.68 * (1 - lum / 0.38))
+            : 1 + ringPower * (0.36 * ((lum - 0.38) / 0.62));
+          r *= contrastScale;
+          g *= contrastScale * (1 - ringPower * 0.08);
+          b *= contrastScale * (1 - ringPower * 0.16);
         }
 
         pData[pIdx] = clamp(Math.round(r), 0, 255);
@@ -1980,6 +2606,8 @@ export class FireplaceSimulation {
           } else if (kind === 'split_wedge' || kind === 'split_plank') {
             if (ty === -1 || ty === 0) { lr = 208; lg = 132; lb = 66; }
             else { lr = 78; lg = 32; lb = 18; }
+          } else if (kind === 'coal') {
+            lr = 28; lg = 26; lb = 32;
           } else if (kind === 'charred_knot') {
             lr = ty === 1 ? 156 : 64; lg = ty === 1 ? 54 : 24; lb = 18;
           } else {
@@ -2099,7 +2727,12 @@ export class FireplaceSimulation {
     ctx.drawImage(this.bloomCanvas, 0, 0, displayW, displayH);
     ctx.restore();
 
-    // Pass 3: Unlockable seasonal & fun pixel hearth decorations
+    const cellSize = Math.min(displayW / this.gridW, displayH / this.gridH);
+
+    // Pass 3: Pixel Santa chimney cameo inside the firebox!
+    this.santa.render(ctx, displayW, displayH, cellSize, ringPower);
+
+    // Pass 4: Unlockable seasonal & fun pixel hearth decorations (with Monkey Hand offsets & burn FX)
     this.decorRenderer.render(
       ctx,
       displayW,
@@ -2111,24 +2744,29 @@ export class FireplaceSimulation {
         hearthY: this.hearthY,
       },
       this.decorState,
+      this.decorOffsets,
+      this.decorBurnProgress,
+      this.grabbedDecorId,
       this.simTime,
-      this.liveHeat
+      this.liveHeat,
+      ringPower
     );
 
-    // Pass 4: Rising glowing embers, micro-sparks, magic sparkles & burnt paper ash
+    // Pass 5: Rising glowing embers, micro-sparks, magic sparkles & burnt paper ash
     this.embers.render(ctx, displayW, displayH, this.getEmberBounds(), this.magicTheme);
 
-    // Pass 5: Pixelated iron fire poker or roasting-stick item
-    const cellSize = Math.min(displayW / this.gridW, displayH / this.gridH);
+    // Pass 6: Pixelated iron fire poker, Monkey Hand, or roasting-stick item
     this.poker.render(ctx, displayW, displayH, cellSize, this.liveHeat, themeLight);
 
-    // Pass 6: Subtle warm corner vignette
-    const cx = displayW * 0.5;
-    const cy = displayH * 0.62;
-    const outerR = Math.hypot(displayW, displayH) * 0.65;
-    const vig = ctx.createRadialGradient(cx, cy, outerR * 0.38, cx, cy, outerR);
+    // Pass 7: Warm corner vignette — plunges dramatically darker & tighter around The ONE Ring!
+    const tipNorm = this.poker.getNormalizedTip();
+    const cx = ringPower > 0.05 ? lerp(displayW * 0.5, tipNorm.x * displayW, ringPower * 0.85) : displayW * 0.5;
+    const cy = ringPower > 0.05 ? lerp(displayH * 0.62, tipNorm.y * displayH, ringPower * 0.85) : displayH * 0.62;
+    const outerR = Math.hypot(displayW, displayH) * lerp(0.65, 0.52, ringPower);
+    const innerR = outerR * lerp(0.38, 0.14, ringPower);
+    const vig = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
     vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    vig.addColorStop(1, 'rgba(6, 2, 4, 0.45)');
+    vig.addColorStop(1, `rgba(4, 1, 5, ${(0.45 + ringPower * 0.48 + (this.fireLit ? 0 : 0.22)).toFixed(3)})`);
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, displayW, displayH);
   }

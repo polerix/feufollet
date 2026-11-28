@@ -108,6 +108,21 @@
   border-bottom: 2px solid #ffd38c;
 }
 
+/* Pixel-art crossed axes cursor forming an "X" for unavailable items (replaces browser "no" symbol) */
+.cursor-crossed-axes {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 16 16' shape-rendering='crispEdges'%3E%3Crect x='2' y='1' width='4' height='4' fill='%23140905'/%3E%3Crect x='10' y='1' width='4' height='4' fill='%23140905'/%3E%3Crect x='3' y='2' width='3' height='2' fill='%23d6dde6'/%3E%3Crect x='2' y='2' width='1' height='3' fill='%23ffffff'/%3E%3Crect x='10' y='2' width='3' height='2' fill='%23d6dde6'/%3E%3Crect x='13' y='2' width='1' height='3' fill='%23ffffff'/%3E%3Cpath d='M4 4h2v2H4zM6 6h2v2H6zM8 8h2v2H8zM10 10h2v2h-2zM12 12h2v2h-2z' fill='%23b56b32'/%3E%3Cpath d='M10 4h2v2h-2zM8 6h2v2H8zM6 8h2v2H6zM4 10h2v2H4zM2 12h2v2H2z' fill='%23c97b3d'/%3E%3Crect x='7' y='7' width='2' height='2' fill='%237a4119'/%3E%3C/svg%3E") 12 12, default;
+}
+
+.wb-btn-unavailable {
+  background-color: #24181d;
+  color: #a38e83;
+  border-top: 2px solid #4a373f;
+  border-left: 2px solid #4a373f;
+  border-right: 2px solid #0b0507;
+  border-bottom: 2px solid #0b0507;
+}
+
+
 /* Chunky Amiga Workbench style range slider */
 input[type='range'].wb-slider {
   -webkit-appearance: none;

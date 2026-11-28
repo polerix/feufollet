@@ -2,12 +2,13 @@
  * Pixelated black wrought-iron fire poker & unlockable roasting-stick tool renderer.
  * Supports:
  * - Black Iron Fire Poker (default: pokes, nudges, cracks, and hooks/drags logs)
+ * - Monkey Hand on a Stick (grabs & repositions decorations, or holds them in the fire to burn!)
  * - Marshmallow on a Stick (toasts white -> golden -> charred -> flaming)
  * - Wiener on a Stick (roasts with dark grill marks & sizzle)
  * - S'mores on a Stick (graham, melting chocolate & gooey toasted mallow)
  * - Rat on a Stick (classic pixel dungeon tavern skewer)
  * - Voodoo Doll on a Stick (stitched burlap doll that jitters & throws violet sparks)
- * - The ONE Ring on a Stick (gleaming gold ring revealing fiery runes in the flames)
+ * - The ONE Ring on a Stick (draws all fire heat inward, burns wood faster, darkens the room)
  *
  * Slides in smoothly on click/hold and retracts completely off-screen when unused.
  */
@@ -43,6 +44,7 @@ export class IronFirePoker {
   private jabPhase = 0;
   private tipHeat = 0;
   private roastLevel = 0;    // 0 = fresh, 0.55 = golden perfection, 1.0 = charred, 1.2 = flaming!
+  private oneRingPower = 0;  // 0..1 intensity of The ONE Ring's heat-pulling & room-darkening aura
   private animTime = 0;
 
   public setTool(nextTool: StickToolKind): void {
@@ -59,6 +61,10 @@ export class IronFirePoker {
 
   public getRoastLevel(): number {
     return this.roastLevel;
+  }
+
+  public getOneRingPower(): number {
+    return this.oneRingPower;
   }
 
   public resetRoast(): void {
@@ -120,8 +126,8 @@ export class IronFirePoker {
       this.jabPhase = Math.max(0, this.jabPhase - safeDt * 5.2);
     }
 
-    // Roasting sticks linger slightly longer than the poker so you can watch them toast
-    const idleLimit = this.tool === 'poker' ? 0.95 : 1.8;
+    // Roasting sticks & One Ring linger longer so you can watch them toast or draw heat
+    const idleLimit = this.tool === 'poker' || this.tool === 'monkey_hand' ? 1.05 : 2.1;
 
     if (this.isHeld) {
       this.engage = Math.min(1, this.engage + safeDt * 7.8);
@@ -140,9 +146,18 @@ export class IronFirePoker {
     const heatRate = heatingTarget > this.tipHeat ? 0.65 : 0.9;
     this.tipHeat = lerp(this.tipHeat, heatingTarget, clamp(safeDt * heatRate, 0, 1));
 
+    // Ramp The ONE Ring's dark-room & heat-vortex power smoothly whenever extended near the fire
+    const ringTarget =
+      this.tool === 'one_ring' && this.engage > 0.35
+        ? clamp(this.engage * (0.42 + localFireHeat * 0.75), 0.35, 1.0)
+        : 0;
+    const ringRate = ringTarget > this.oneRingPower ? 1.35 : 1.8;
+    this.oneRingPower = lerp(this.oneRingPower, ringTarget, clamp(safeDt * ringRate, 0, 1));
+    if (this.oneRingPower < 0.005) this.oneRingPower = 0;
+
     let roastDelta = 0;
     const isHot = this.engage > 0.72 && localFireHeat > 0.22;
-    if (this.tool !== 'poker' && isHot) {
+    if (this.tool !== 'poker' && this.tool !== 'monkey_hand' && isHot) {
       roastDelta = safeDt * (0.09 + localFireHeat * 0.22);
       this.roastLevel = Math.min(1.25, this.roastLevel + roastDelta);
     }
@@ -254,6 +269,8 @@ export class IronFirePoker {
     // 2. Render tool head at (tipX, tipY)
     if (this.tool === 'poker') {
       this.renderPokerHead(drawBlock, tipX, tipY, dirX, dirY, perpX, perpY, px, rimR, rimG, rimB);
+    } else if (this.tool === 'monkey_hand') {
+      this.renderMonkeyHand(drawBlock, tipX, tipY, px);
     } else if (this.tool === 'marshmallow') {
       this.renderMarshmallow(drawBlock, tipX, tipY, px);
     } else if (this.tool === 'wiener') {
@@ -308,6 +325,53 @@ export class IronFirePoker {
     const barbX = hookBaseX + hookDirX * px * 4 - dirX * px;
     const barbY = hookBaseY + hookDirY * px * 4 - dirY * px;
     drawBlock(barbX, barbY, this.isDraggingLog ? '#ff9c38' : '#241f28');
+  }
+
+  private renderMonkeyHand(
+    drawBlock: (x: number, y: number, c: string, w?: number, h?: number) => void,
+    cx: number,
+    cy: number,
+    px: number
+  ): void {
+    const clutching = this.isDraggingLog;
+    const furDark = '#3a2013';
+    const furMid = '#633a22';
+    const palmTan = '#c9976f';
+    const nailCol = '#21120c';
+
+    // Furry monkey wrist cuff tied to stick with red twine
+    drawBlock(cx - px * 1, cy + px * 2, '#9e2626', 3, 1);
+    drawBlock(cx - px * 1.5, cy + px * 1, furDark, 4, 1);
+
+    // Palm base
+    drawBlock(cx - px * 2.5, cy - px * 1.5, '#170b07', 5, 4);
+    drawBlock(cx - px * 2, cy - px * 1, furMid, 4, 3);
+    drawBlock(cx - px * 1.5, cy - px * 0.5, palmTan, 3, 2);
+
+    if (clutching) {
+      // Fingers curled tightly inward clutching a decoration!
+      drawBlock(cx - px * 2, cy - px * 2, furMid, 4, 1);
+      drawBlock(cx - px * 2, cy - px * 1, palmTan, 1, 1);
+      drawBlock(cx - px * 0.5, cy - px * 1, palmTan, 1, 1);
+      drawBlock(cx + px * 1, cy - px * 1, palmTan, 1, 1);
+      // Curling opposable thumb
+      drawBlock(cx - px * 3, cy, palmTan, 2, 1);
+      drawBlock(cx - px * 2, cy - px * 2, nailCol, 1, 1);
+      drawBlock(cx + px * 1, cy - px * 2, nailCol, 1, 1);
+    } else {
+      // Four creepy-cute outstretched monkey fingers ready to grab decor!
+      drawBlock(cx - px * 2.5, cy - px * 3.5, furMid, 1, 2);
+      drawBlock(cx - px * 2.5, cy - px * 4, palmTan, 1, 1);
+      drawBlock(cx - px * 1, cy - px * 4, furMid, 1, 3);
+      drawBlock(cx - px * 1, cy - px * 4.5, palmTan, 1, 1);
+      drawBlock(cx + px * 0.5, cy - px * 3.8, furMid, 1, 3);
+      drawBlock(cx + px * 0.5, cy - px * 4.3, palmTan, 1, 1);
+      drawBlock(cx + px * 2, cy - px * 3, furMid, 1, 2);
+      drawBlock(cx + px * 2, cy - px * 3.5, palmTan, 1, 1);
+      // Thumb sticking out to the left
+      drawBlock(cx - px * 3.5, cy - px * 0.5, palmTan, 2, 1);
+      drawBlock(cx - px * 4, cy - px * 1, nailCol, 1, 1);
+    }
   }
 
   private renderMarshmallow(

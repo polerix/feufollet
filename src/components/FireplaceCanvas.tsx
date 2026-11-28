@@ -2,10 +2,13 @@ import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { FireplaceSimulation, FireStats, StickFxKind } from '../fireplace/fireSimulation';
 import { FireplaceAudioEngine } from '../fireplace/audioEngine';
 import {
+  DecorItemId,
+  DecorOffsets,
   HearthDecorState,
   MagicFireTheme,
   PaperKind,
   StickToolKind,
+  WoodChoice,
 } from '../fireplace/progression';
 
 export interface FireplaceCanvasHandle {
@@ -19,10 +22,15 @@ interface FireplaceCanvasProps {
   initialCareScore: number;
   magicTheme: MagicFireTheme;
   sparklesEnabled: boolean;
+  selectedWood: WoodChoice;
   decorState: HearthDecorState;
+  decorOffsets: DecorOffsets;
+  fireLit: boolean;
   stickTool: StickToolKind;
   audioEngine: FireplaceAudioEngine;
   onStatsChange: (stats: FireStats) => void;
+  onDecorOffsetsChange: (offsets: DecorOffsets) => void;
+  onDecorBurned: (id: DecorItemId) => void;
   onUserInteract?: () => void;
 }
 
@@ -33,6 +41,7 @@ interface PointerSession {
   downTs: number;
   isDragging: boolean;
   grabbedLog: boolean;
+  grabbedDecor: boolean;
 }
 
 export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, FireplaceCanvasProps>(
@@ -42,10 +51,15 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
       initialCareScore,
       magicTheme,
       sparklesEnabled,
+      selectedWood,
       decorState,
+      decorOffsets,
+      fireLit,
       stickTool,
       audioEngine,
       onStatsChange,
+      onDecorOffsetsChange,
+      onDecorBurned,
       onUserInteract,
     },
     ref
@@ -56,9 +70,14 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
     const initialCareRef = useRef(initialCareScore);
     const magicThemeRef = useRef(magicTheme);
     const sparklesRef = useRef(sparklesEnabled);
+    const selectedWoodRef = useRef(selectedWood);
     const decorRef = useRef(decorState);
+    const decorOffsetsRef = useRef(decorOffsets);
+    const fireLitRef = useRef(fireLit);
     const stickToolRef = useRef(stickTool);
     const onStatsChangeRef = useRef(onStatsChange);
+    const onDecorOffsetsChangeRef = useRef(onDecorOffsetsChange);
+    const onDecorBurnedRef = useRef(onDecorBurned);
     const pointerSessionRef = useRef<PointerSession | null>(null);
     const holdTimerRef = useRef<number | null>(null);
 
@@ -67,9 +86,14 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
     speedRef.current = speed;
     magicThemeRef.current = magicTheme;
     sparklesRef.current = sparklesEnabled;
+    selectedWoodRef.current = selectedWood;
     decorRef.current = decorState;
+    decorOffsetsRef.current = decorOffsets;
+    fireLitRef.current = fireLit;
     stickToolRef.current = stickTool;
     onStatsChangeRef.current = onStatsChange;
+    onDecorOffsetsChangeRef.current = onDecorOffsetsChange;
+    onDecorBurnedRef.current = onDecorBurned;
 
     useEffect(() => {
       simRef.current?.setSpeed(speed);
@@ -84,8 +108,20 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
     }, [sparklesEnabled]);
 
     useEffect(() => {
+      simRef.current?.setSelectedWood(selectedWood);
+    }, [selectedWood]);
+
+    useEffect(() => {
       simRef.current?.setDecorState(decorState);
     }, [decorState]);
+
+    useEffect(() => {
+      simRef.current?.setDecorOffsets(decorOffsets);
+    }, [decorOffsets]);
+
+    useEffect(() => {
+      simRef.current?.setFireLit(fireLit);
+    }, [fireLit]);
 
     useEffect(() => {
       simRef.current?.setStickTool(stickTool);
@@ -134,6 +170,22 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
         }
       };
 
+      const handleSantaEvent = (event: 'fart' | 'laugh', pan: number) => {
+        if (event === 'fart') {
+          audioEngine.playSantaFart(pan);
+        } else {
+          audioEngine.playSantaLaugh(pan);
+        }
+      };
+
+      const handleDecorOffsets = (offsets: DecorOffsets) => {
+        onDecorOffsetsChangeRef.current(offsets);
+      };
+
+      const handleDecorBurned = (id: DecorItemId) => {
+        onDecorBurnedRef.current(id);
+      };
+
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const syncSize = () => {
         const w = window.innerWidth;
@@ -151,15 +203,24 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
           sim.setSpeed(speedRef.current);
           sim.setMagicTheme(magicThemeRef.current);
           sim.setSparklesEnabled(sparklesRef.current);
+          sim.setSelectedWood(selectedWoodRef.current);
           sim.setDecorState(decorRef.current);
+          sim.setDecorOffsets(decorOffsetsRef.current);
+          sim.setFireLit(fireLitRef.current);
           sim.setStickTool(stickToolRef.current);
           sim.setStickFxCallback(handleStickFx);
+          sim.setWoodBreakCallback((pan) => audioEngine.playWoodCrack(pan));
+          sim.setDecorCallbacks(handleDecorOffsets, handleDecorBurned);
+          sim.setSantaCallback(handleSantaEvent);
           simRef.current = sim;
         } else {
           simRef.current.setAutoLogCallback(() => {
             audioEngine.playLogDrop();
           });
           simRef.current.setStickFxCallback(handleStickFx);
+          simRef.current.setWoodBreakCallback((pan) => audioEngine.playWoodCrack(pan));
+          simRef.current.setDecorCallbacks(handleDecorOffsets, handleDecorBurned);
+          simRef.current.setSantaCallback(handleSantaEvent);
           simRef.current.resize(w, h);
         }
       };
@@ -180,8 +241,8 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
           const stats = sim.update(dt);
           sim.render(ctx, canvas.width, canvas.height);
 
-          // Feed live heat & speed into audio engine continuously
-          audioEngine.setParameters(stats.liveHeat, speedRef.current);
+          // Feed live heat, speed, wood crackle density, and fire-lit status into audio engine
+          audioEngine.setParameters(stats.liveHeat, speedRef.current, stats.crackleMult, stats.fireLit);
 
           // Throttle React HUD state updates cleanly (~8Hz)
           if (ts - lastUiSync > 125) {
@@ -232,8 +293,9 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
         downX: e.clientX,
         downY: e.clientY,
         downTs: performance.now(),
-        isDragging: false,
+        isDragging: res.grabbedDecor,
         grabbedLog: res.grabbedLog,
+        grabbedDecor: res.grabbedDecor,
       };
       pointerSessionRef.current = session;
 
@@ -241,8 +303,11 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
         window.clearTimeout(holdTimerRef.current);
       }
 
-      // Holding briefly engages click-and-hold log moving mode (poker only)
-      if (res.grabbedLog) {
+      if (res.grabbedDecor) {
+        setCursorMode('grabbing');
+        audioEngine.playUiTick();
+      } else if (res.grabbedLog) {
+        // Holding briefly engages click-and-hold log moving mode (poker only)
         holdTimerRef.current = window.setTimeout(() => {
           const cur = pointerSessionRef.current;
           if (cur && cur.pointerId === e.pointerId && !cur.isDragging) {
@@ -268,7 +333,7 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
 
         if (!session.isDragging && (moveDist > 6 || (session.grabbedLog && heldMs > 145))) {
           session.isDragging = true;
-          if (session.grabbedLog) {
+          if (session.grabbedLog || session.grabbedDecor) {
             setCursorMode('grabbing');
           }
         }
@@ -278,6 +343,15 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
           const pan = (normX - 0.5) * 1.3;
           audioEngine.playDragRustle(pan);
         }
+        return;
+      }
+
+      if (stickToolRef.current === 'monkey_hand') {
+        const overDecor = sim.isPointOverDecor(normX, normY);
+        setCursorMode((prev) => {
+          const next = overDecor ? 'grab' : 'crosshair';
+          return prev === next ? prev : next;
+        });
         return;
       }
 
@@ -328,6 +402,12 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
         }
         const overWood = sim.isPointOverWood(normX, normY);
         setCursorMode(overWood ? 'grab' : 'pointer');
+      } else if (stickToolRef.current === 'monkey_hand') {
+        if (session.grabbedDecor) {
+          audioEngine.playUiTick();
+        }
+        const overDecor = sim.isPointOverDecor(normX, normY);
+        setCursorMode(overDecor ? 'grab' : 'crosshair');
       } else {
         setCursorMode('crosshair');
       }
@@ -349,7 +429,7 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
         onPointerMove={handlePointerMove}
         onPointerUp={finishPointerSession}
         onPointerCancel={finishPointerSession}
-        aria-label="Procedural pixel art fireplace. Click to poke and nudge burning wood with the iron poker, hold and drag to move logs, or hold roasting sticks in the flames."
+        aria-label="Procedural pixel art fireplace. Click to poke and nudge burning wood with the iron poker, hold and drag to move logs, use the Monkey Hand to move or burn decorations, or hold roasting sticks in the flames."
         className={`fixed inset-0 block w-full h-full touch-none ${cursorClass}`}
       />
     );

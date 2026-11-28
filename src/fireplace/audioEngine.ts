@@ -30,6 +30,8 @@ export class FireplaceAudioEngine {
   private volume = 0.72;
   private intensity = 0.6;
   private speed = 1.0;
+  private crackleMult = 1.0;
+  private fireLit = true;
   private disposed = false;
 
   public isEnabled(): boolean {
@@ -206,9 +208,11 @@ export class FireplaceAudioEngine {
     this.syncMasterGain();
   }
 
-  public setParameters(intensity: number, speed: number): void {
-    this.intensity = Math.max(0.15, Math.min(1, intensity));
+  public setParameters(intensity: number, speed: number, crackleMult = 1.0, fireLit = true): void {
+    this.intensity = Math.max(0, Math.min(1, intensity));
     this.speed = Math.max(0.25, Math.min(2.5, speed));
+    this.crackleMult = Math.max(0.35, Math.min(2.2, crackleMult));
+    this.fireLit = fireLit;
   }
 
   private syncMasterGain(): void {
@@ -238,11 +242,11 @@ export class FireplaceAudioEngine {
           0.16 * Math.sin(phaseB * 1.3 + 1.1) +
           (Math.random() - 0.5) * 0.18;
 
-        const heat = this.intensity;
-        const targetRumbleGain = (0.16 + heat * 0.34) * (0.82 + organicWave * 0.34);
+        const heat = this.fireLit ? this.intensity : 0;
+        const targetRumbleGain = this.fireLit ? (0.16 + heat * 0.34) * (0.82 + organicWave * 0.34) : 0.0001;
         const targetRumbleFreq = 82 + heat * 78 + organicWave * 28;
 
-        const targetFlameGain = (0.04 + heat * heat * 0.22) * (0.65 + organicWave * 0.65);
+        const targetFlameGain = this.fireLit ? (0.04 + heat * heat * 0.22) * (0.65 + organicWave * 0.65) : 0.0001;
         const targetFlameFreq = 260 + heat * 240 + organicWave * 150;
 
         this.rumbleGain.gain.setTargetAtTime(targetRumbleGain, now, 0.14);
@@ -262,15 +266,15 @@ export class FireplaceAudioEngine {
       window.clearTimeout(this.crackleTimer);
     }
 
-    // Inter-arrival time scales inversely with fire intensity & speed
-    const rate = (1.6 + this.intensity * 6.5) * (0.45 + this.speed * 0.55);
+    // Inter-arrival time scales inversely with fire intensity, wood crackle rate & speed
+    const rate = Math.max(0.4, (1.6 + this.intensity * 6.5) * this.crackleMult * (0.45 + this.speed * 0.55));
     const meanMs = 1000 / rate;
     // Exponential distribution for authentic natural random crackle cadence
     const delayMs = Math.max(24, Math.min(1400, -Math.log(Math.max(0.01, Math.random())) * meanMs));
 
     this.crackleTimer = window.setTimeout(() => {
       if (this.disposed) return;
-      if (this.enabled && this.ctx && this.ctx.state === 'running') {
+      if (this.enabled && this.fireLit && this.intensity > 0.1 && this.ctx && this.ctx.state === 'running') {
         const roll = Math.random();
         const pan = (Math.random() * 2 - 1) * 0.65;
 
@@ -863,6 +867,200 @@ export class FireplaceAudioEngine {
       osc.start(now);
       osc.stop(now + 0.58);
     });
+  }
+
+  /**
+   * Comical retro 8-bit fart + fiery flare poof when Santa tries coming down a lit chimney!
+   */
+  public playSantaFart(pan = 0): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // 1. Buzzy modulated downward raspberry sawtooth
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(145, now);
+    osc.frequency.exponentialRampToValueAtTime(72, now + 0.18);
+    osc.frequency.linearRampToValueAtTime(98, now + 0.28);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.52);
+
+    const lfo = ctx.createOscillator();
+    lfo.type = 'square';
+    lfo.frequency.value = 34;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 28;
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc.frequency);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(680, now);
+    lp.frequency.exponentialRampToValueAtTime(220, now + 0.52);
+    lp.Q.value = 4.2;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.24, now + 0.03);
+    g.gain.setValueAtTime(0.22, now + 0.34);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.56);
+
+    osc.connect(lp);
+    lp.connect(g);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+      g.connect(p);
+      p.connect(this.compressor);
+    } else {
+      g.connect(this.compressor);
+    }
+
+    osc.start(now);
+    lfo.start(now);
+    osc.stop(now + 0.58);
+    lfo.stop(now + 0.58);
+
+    // 2. Comedic gas-flare whoosh right after
+    if (this.pinkNoiseBuffer) {
+      const poof = ctx.createBufferSource();
+      poof.buffer = this.pinkNoiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(280, now + 0.12);
+      bp.frequency.exponentialRampToValueAtTime(920, now + 0.35);
+      const pg = ctx.createGain();
+      pg.gain.setValueAtTime(0.0001, now + 0.12);
+      pg.gain.linearRampToValueAtTime(0.22, now + 0.22);
+      pg.gain.exponentialRampToValueAtTime(0.0001, now + 0.62);
+      poof.connect(bp);
+      bp.connect(pg);
+      pg.connect(this.compressor);
+      poof.start(now + 0.12, Math.random() * 2, 0.55);
+    }
+  }
+
+  /**
+   * Jolly retro 8-bit "HO-HO-HO!" laugh followed by a magical twinkling nose-tap chime when fire is OFF!
+   */
+  public playSantaLaugh(pan = 0): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // Three hearty bouncing "Ho - Ho - Ho!" notes
+    const hos = [
+      { freq: 293.66, offset: 0.00 },
+      { freq: 246.94, offset: 0.28 },
+      { freq: 196.00, offset: 0.56 },
+    ];
+    hos.forEach((h) => {
+      const t0 = now + h.offset;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(h.freq * 1.15, t0);
+      osc.frequency.exponentialRampToValueAtTime(h.freq * 0.85, t0 + 0.20);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.16, t0 + 0.025);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.22);
+
+      osc.connect(g);
+      if (typeof ctx.createStereoPanner === 'function') {
+        const p = ctx.createStereoPanner();
+        p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+        g.connect(p);
+        p.connect(this.compressor!);
+      } else {
+        g.connect(this.compressor!);
+      }
+      osc.start(t0);
+      osc.stop(t0 + 0.24);
+    });
+
+    // Magical twinkle chime right as Santa taps the side of his nose (~1.55s into visit)
+    const chimeNotes = [1046.5, 1318.5, 1567.98, 2093.0];
+    chimeNotes.forEach((f, idx) => {
+      const t0 = now + 1.42 + idx * 0.08;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, t0);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.055, t0 + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.26);
+
+      osc.connect(g);
+      g.connect(this.compressor!);
+      osc.start(t0);
+      osc.stop(t0 + 0.28);
+    });
+  }
+
+  /**
+   * Crispy char-poof + eerie descending Monkey Paw curse sting when a decoration burns to zero.
+   */
+  public playDecorBurnComplete(): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    this.triggerSapPop(0, 0, 0.85);
+    const notes = [392.0, 369.99, 311.13, 261.63];
+    notes.forEach((f, i) => {
+      const t0 = now + i * 0.095;
+      const osc = ctx.createOscillator();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(f, t0);
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 1400;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.055, t0 + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.16);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.compressor!);
+      osc.start(t0);
+      osc.stop(t0 + 0.18);
+    });
+  }
+
+  /**
+   * Match-ignite whoosh or steamy water-douse hiss when toggling the fireplace ON / OFF.
+   */
+  public playFireToggle(lit: boolean): void {
+    if (!this.enabled || !this.ctx || !this.compressor || !this.whiteNoiseBuffer || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    if (lit) {
+      bp.frequency.setValueAtTime(240, now);
+      bp.frequency.exponentialRampToValueAtTime(980, now + 0.18);
+      bp.frequency.exponentialRampToValueAtTime(320, now + 0.55);
+    } else {
+      // Steamy sizzle hiss as fire is doused
+      bp.frequency.setValueAtTime(3600, now);
+      bp.frequency.exponentialRampToValueAtTime(1100, now + 0.65);
+    }
+    bp.Q.value = lit ? 0.9 : 1.5;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(lit ? 0.28 : 0.20, now + 0.04);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
+
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.compressor);
+    src.start(now, Math.random() * 2, 0.7);
   }
 
   public dispose(): void {

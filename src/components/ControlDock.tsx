@@ -1,20 +1,30 @@
 import React from 'react';
 import {
   DecorItemId,
+  DecorRespawnMap,
+  formatTimeRemaining,
   HearthDecorState,
   MagicFireTheme,
   PaperKind,
   ProgressionSnapshot,
+  REGULAR_WOOD_TYPE_IDS,
   StickToolKind,
   UNLOCK_CATALOG,
   UnlockCategory,
   UnlockDefinition,
+  WOOD_PROFILES,
+  WOOD_SELECTOR_UNLOCK_SEC,
+  WoodChoice,
+  WoodPileStock,
+  WoodRestockProgress,
 } from '../fireplace/progression';
 
 interface ControlDockProps {
   fuel: number;
   logCount: number;
   roastLevel: number;
+  fireLit: boolean;
+  oneRingPower: number;
   speed: number;
   soundEnabled: boolean;
   volume: number;
@@ -23,7 +33,14 @@ interface ControlDockProps {
   manuallyHidden: boolean;
   woodPulse: boolean;
   progression: ProgressionSnapshot;
+  playTimeSec: number;
+  selectedWood: WoodChoice;
+  xmasCoalUnlocked: boolean;
+  woodStock: WoodPileStock;
+  woodRestockSec: WoodRestockProgress;
   decorState: HearthDecorState;
+  decorRespawnAtCare: DecorRespawnMap;
+  hasMovedDecor: boolean;
   magicTheme: MagicFireTheme;
   sparklesEnabled: boolean;
   stickTool: StickToolKind;
@@ -31,6 +48,8 @@ interface ControlDockProps {
   unseenCategories: Record<UnlockCategory, boolean>;
   recentUnlock: UnlockDefinition | null;
   onAddWood: () => void;
+  onToggleFireLit: () => void;
+  onSelectWood: (choice: WoodChoice) => void;
   onSpeedChange: (speed: number) => void;
   onToggleSound: () => void;
   onVolumeChange: (volume: number) => void;
@@ -40,6 +59,7 @@ interface ControlDockProps {
   onToggleDrawer: (cat: UnlockCategory) => void;
   onCloseDrawer: () => void;
   onToggleDecor: (id: DecorItemId) => void;
+  onResetDecorPositions: () => void;
   onTossPaper: (kind: PaperKind) => void;
   onSelectStickTool: (tool: StickToolKind) => void;
   onResetStickRoast: () => void;
@@ -48,7 +68,35 @@ interface ControlDockProps {
   onDismissToast: () => void;
 }
 
+/**
+ * Crisp 16x16 pixel-art icon of two crossed woodcutting axes forming an "X"
+ * used instead of a browser "no" symbol whenever an item is unavailable.
+ */
+const CrossedAxesIcon: React.FC<{ className?: string }> = ({ className = 'w-3.5 h-3.5 shrink-0' }) => (
+  <svg
+    viewBox="0 0 16 16"
+    shapeRendering="crispEdges"
+    aria-hidden="true"
+    className={className}
+  >
+    {/* Dark blade outlines */}
+    <rect x="2" y="1" width="4" height="4" fill="#140905" />
+    <rect x="10" y="1" width="4" height="4" fill="#140905" />
+    {/* Left & right steel axe heads */}
+    <rect x="3" y="2" width="3" height="2" fill="#d6dde6" />
+    <rect x="2" y="2" width="1" height="3" fill="#ffffff" />
+    <rect x="10" y="2" width="3" height="2" fill="#d6dde6" />
+    <rect x="13" y="2" width="1" height="3" fill="#ffffff" />
+    {/* Crossed wooden handles forming an "X" */}
+    <path d="M4 4h2v2H4zM6 6h2v2H6zM8 8h2v2H8zM10 10h2v2h-2zM12 12h2v2h-2z" fill="#b56b32" />
+    <path d="M10 4h2v2h-2zM8 6h2v2H8zM6 8h2v2H6zM4 10h2v2H4zM2 12h2v2H2z" fill="#cf7f40" />
+    {/* Handle crossing shadow */}
+    <rect x="7" y="7" width="2" height="2" fill="#7a4119" />
+  </svg>
+);
+
 const CATEGORY_META: Record<UnlockCategory, { buttonLabel: string; windowTitle: string }> = {
+  wood: { buttonLabel: 'WOOD', windowTitle: 'FUEL.WOOD' },
   decor: { buttonLabel: 'DECOR', windowTitle: 'HEARTH.DECOR' },
   kindling: { buttonLabel: 'KINDLING', windowTitle: 'PAPER.KINDLING' },
   stick: { buttonLabel: 'STICKS', windowTitle: 'ROAST.STICKS' },
@@ -66,6 +114,7 @@ const THEME_SWATCH: Record<MagicFireTheme, string> = {
 const STICK_LABELS: Record<StickToolKind, string> = {
   poker: 'IRON POKER',
   marshmallow: 'MARSHMALLOW',
+  monkey_hand: 'MONKEY HAND',
   wiener: 'WIENER',
   smores: "S'MORES",
   rat: 'RAT',
@@ -77,6 +126,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   fuel,
   logCount,
   roastLevel,
+  fireLit,
+  oneRingPower,
   speed,
   soundEnabled,
   volume,
@@ -85,7 +136,14 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   manuallyHidden,
   woodPulse,
   progression,
+  playTimeSec,
+  selectedWood,
+  xmasCoalUnlocked,
+  woodStock,
+  woodRestockSec,
   decorState,
+  decorRespawnAtCare,
+  hasMovedDecor,
   magicTheme,
   sparklesEnabled,
   stickTool,
@@ -93,6 +151,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   unseenCategories,
   recentUnlock,
   onAddWood,
+  onToggleFireLit,
+  onSelectWood,
   onSpeedChange,
   onToggleSound,
   onVolumeChange,
@@ -102,6 +162,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onToggleDrawer,
   onCloseDrawer,
   onToggleDecor,
+  onResetDecorPositions,
   onTossPaper,
   onSelectStickTool,
   onResetStickRoast,
@@ -111,11 +172,29 @@ export const ControlDock: React.FC<ControlDockProps> = ({
 }) => {
   const unlockedSet = new Set(progression.unlockedIds);
 
-  const fuelPct = Math.max(0, Math.min(100, Math.round(((fuel - 0.2) / 0.8) * 100)));
-  const intensityLabel =
-    fuelPct >= 78 ? 'ROARING' : fuelPct >= 42 ? 'COZY' : fuelPct >= 15 ? 'LOW' : 'EMBERS';
+  const fuelPct = fireLit
+    ? Math.max(0, Math.min(100, Math.round(((fuel - 0.2) / 0.8) * 100)))
+    : 0;
+  const intensityLabel = !fireLit
+    ? 'OUT'
+    : fuelPct >= 78
+    ? 'ROARING'
+    : fuelPct >= 42
+    ? 'COZY'
+    : fuelPct >= 15
+    ? 'LOW'
+    : 'EMBERS';
+
+  const woodSelectorUnlocked = playTimeSec >= WOOD_SELECTOR_UNLOCK_SEC;
+  const woodUnlockPct = Math.max(
+    0,
+    Math.min(100, Math.round((playTimeSec / WOOD_SELECTOR_UNLOCK_SEC) * 100))
+  );
+  const woodUnlockedCount =
+    (woodSelectorUnlocked ? REGULAR_WOOD_TYPE_IDS.length : 0) + (xmasCoalUnlocked ? 1 : 0);
 
   const categoryUnlockCounts: Record<UnlockCategory, { unlocked: number; total: number }> = {
+    wood: { unlocked: woodUnlockedCount, total: REGULAR_WOOD_TYPE_IDS.length + 1 },
     decor: { unlocked: 0, total: 0 },
     kindling: { unlocked: 0, total: 0 },
     stick: { unlocked: 0, total: 0 },
@@ -128,19 +207,23 @@ export const ControlDock: React.FC<ControlDockProps> = ({
     }
   }
 
-  const unlockedCategories = (['decor', 'kindling', 'stick', 'magic'] as UnlockCategory[]).filter(
+  const unlockedOtherCategories = (['decor', 'kindling', 'stick', 'magic'] as UnlockCategory[]).filter(
     (cat) => categoryUnlockCounts[cat].unlocked > 0
   );
+  const drawerCategories: UnlockCategory[] = ['wood', ...unlockedOtherCategories];
 
-  // Build unlocked individual decor toggles (garland unlocks garland+stockings; candles unlocks candles+lights)
+  // Every decor item is an independent, separate unlockable item
   const allDecorOptions: Array<{ id: DecorItemId; label: string; unlocked: boolean }> = [
     { id: 'garland', label: 'PINE GARLAND', unlocked: unlockedSet.has('decor_garland') },
-    { id: 'stockings', label: 'STOCKINGS', unlocked: unlockedSet.has('decor_garland') },
-    { id: 'candles', label: 'CANDLES', unlocked: unlockedSet.has('decor_candles') },
-    { id: 'lights', label: 'FAIRY LIGHTS', unlocked: unlockedSet.has('decor_candles') },
+    { id: 'stocking_left', label: 'RED STOCKING', unlocked: unlockedSet.has('decor_stocking_left') },
+    { id: 'stocking_right', label: 'GREEN STOCKING', unlocked: unlockedSet.has('decor_stocking_right') },
+    { id: 'candle_left', label: 'LEFT CANDLE', unlocked: unlockedSet.has('decor_candle_left') },
+    { id: 'candle_right', label: 'RIGHT CANDLE', unlocked: unlockedSet.has('decor_candle_right') },
+    { id: 'lights', label: 'FAIRY LIGHTS', unlocked: unlockedSet.has('decor_lights') },
     { id: 'pumpkin', label: 'JACK-O-LANTERN', unlocked: unlockedSet.has('decor_pumpkin') },
     { id: 'tinsel', label: 'TINSEL', unlocked: unlockedSet.has('decor_tinsel') },
-    { id: 'potions', label: 'POTION VIALS', unlocked: unlockedSet.has('decor_potions') },
+    { id: 'potion_red', label: 'RED POTION', unlocked: unlockedSet.has('decor_potion_red') },
+    { id: 'potion_blue', label: 'BLUE POTION', unlocked: unlockedSet.has('decor_potion_blue') },
   ];
   const decorOptions = allDecorOptions.filter((d) => d.unlocked);
 
@@ -154,6 +237,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   const allStickOptions: Array<{ tool: StickToolKind; label: string; unlocked: boolean }> = [
     { tool: 'poker', label: 'IRON POKER', unlocked: true },
     { tool: 'marshmallow', label: 'MARSHMALLOW', unlocked: unlockedSet.has('stick_marshmallow') },
+    { tool: 'monkey_hand', label: 'MONKEY HAND', unlocked: unlockedSet.has('stick_monkey_hand') },
     { tool: 'wiener', label: 'WIENER', unlocked: unlockedSet.has('stick_wiener') },
     { tool: 'smores', label: "S'MORES", unlocked: unlockedSet.has('stick_smores') },
     { tool: 'rat', label: 'RAT', unlocked: unlockedSet.has('stick_rat') },
@@ -176,7 +260,9 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   const roastPct = Math.max(0, Math.min(100, Math.round((roastLevel / 1.1) * 100)));
   const roastLabel =
     stickTool === 'one_ring'
-      ? roastLevel > 0.45
+      ? oneRingPower > 0.25
+        ? 'DRAWING HEAT!'
+        : roastLevel > 0.45
         ? 'RUNES GLOW'
         : roastLevel > 0.14
         ? 'WARMING'
@@ -198,6 +284,19 @@ export const ControlDock: React.FC<ControlDockProps> = ({
       : 'FRESH';
 
   const carePct = Math.max(0, Math.min(100, Math.round(progression.progressToNext * 100)));
+
+  const canShowOpenDrawer =
+    openDrawer !== null && (openDrawer === 'wood' || categoryUnlockCounts[openDrawer].unlocked > 0);
+
+  const selectedPileCount = selectedWood === 'mixed' ? null : woodStock[selectedWood];
+  const selectedPileEmpty = selectedWood !== 'mixed' && woodStock[selectedWood] <= 0;
+  const selectedPileRestockLeft =
+    selectedWood !== 'mixed'
+      ? Math.max(
+          1,
+          Math.ceil(WOOD_PROFILES[selectedWood].restockIntervalSec - woodRestockSec[selectedWood])
+        )
+      : 0;
 
   return (
     <>
@@ -263,7 +362,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
           }`}
         >
           {/* Expanding Hidden Workbench Drawer for Active Unlock Category */}
-          {openDrawer && categoryUnlockCounts[openDrawer].unlocked > 0 && (
+          {canShowOpenDrawer && openDrawer && (
             <div
               className={`w-full max-w-4xl mb-2 wb-panel ${
                 visible || openDrawer !== null ? 'pointer-events-auto' : 'pointer-events-none'
@@ -289,25 +388,237 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               </div>
 
               <div className="p-2.5">
+                {openDrawer === 'wood' && (
+                  <div className="flex flex-col gap-2">
+                    <div className="wb-inset flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5">
+                      <div className="flex items-center gap-2.5">
+                        <span className="font-pixel text-[9px] text-[#ffd166] whitespace-nowrap">
+                          {woodSelectorUnlocked
+                            ? 'WOOD PILES UNLOCKED // AUTO-RESTOCKING'
+                            : `WOOD PILES UNLOCK IN ${formatTimeRemaining(
+                                WOOD_SELECTOR_UNLOCK_SEC - playTimeSec
+                              )}`}
+                        </span>
+                        {!woodSelectorUnlocked && (
+                          <div className="grid grid-cols-10 gap-[2px] w-24 h-2">
+                            {Array.from({ length: 10 }).map((_, idx) => {
+                              const filled = woodUnlockPct >= (idx + 1) * 10 - 4;
+                              return (
+                                <div
+                                  key={idx}
+                                  className={filled ? 'bg-[#f28016]' : 'bg-[#2a1d22]'}
+                                />
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                      <span className="font-pixel-readout text-sm leading-none text-[#c7afa0] whitespace-nowrap">
+                        PILES RESTOCK OVER TIME ONCE UNLOCKED
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onSelectWood('mixed')}
+                        aria-pressed={selectedWood === 'mixed'}
+                        className={`${
+                          selectedWood === 'mixed' ? 'wb-btn-active' : 'wb-btn'
+                        } px-2.5 py-1.5 text-[10px] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#ffd166]`}
+                      >
+                        <span>MIXED</span>
+                        <span className="font-pixel-readout text-sm leading-none text-[#c7afa0]">
+                          (RANDOM)
+                        </span>
+                      </button>
+
+                      {REGULAR_WOOD_TYPE_IDS.map((key) => {
+                        const prof = WOOD_PROFILES[key];
+                        const active = selectedWood === key;
+                        const count = woodStock[key];
+                        const restockLeft = Math.max(
+                          1,
+                          Math.ceil(prof.restockIntervalSec - woodRestockSec[key])
+                        );
+                        const isEmpty = woodSelectorUnlocked && count <= 0;
+                        const unavailable = !woodSelectorUnlocked || isEmpty;
+
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            disabled={unavailable}
+                            onClick={() => onSelectWood(key)}
+                            aria-pressed={active}
+                            title={
+                              !woodSelectorUnlocked
+                                ? 'Unlocks after 1 hour of hearth tending'
+                                : isEmpty
+                                ? `${prof.label} pile empty — restocks +1 log in ${restockLeft}s`
+                                : `${prof.label}: ${prof.trait} (${count}/${prof.pileCapacity} in pile${
+                                    count < prof.pileCapacity ? `, +1 in ${restockLeft}s` : ', FULL'
+                                  })`
+                            }
+                            className={`${
+                              active
+                                ? 'wb-btn-active'
+                                : unavailable
+                                ? 'wb-btn-unavailable cursor-crossed-axes'
+                                : 'wb-btn cursor-pointer'
+                            } px-2.5 py-1.5 text-[10px] flex items-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#ffd166]`}
+                          >
+                            {unavailable && <CrossedAxesIcon />}
+                            <span>{prof.label}</span>
+                            {!woodSelectorUnlocked ? (
+                              <span className="font-pixel-readout text-sm leading-none text-[#a38e83]">
+                                (1H)
+                              </span>
+                            ) : (
+                              <>
+                                <span
+                                  className={`font-pixel-readout text-sm leading-none ${
+                                    active
+                                      ? 'text-[#160a05]'
+                                      : isEmpty
+                                      ? 'text-[#ff8a70]'
+                                      : 'text-[#ffd166]'
+                                  }`}
+                                >
+                                  [{count}/{prof.pileCapacity}]
+                                </span>
+                                <span
+                                  className={`font-pixel-readout text-sm leading-none ${
+                                    active ? 'text-[#2b1507]' : 'text-[#c7afa0]'
+                                  }`}
+                                >
+                                  {count < prof.pileCapacity ? `+1 ${restockLeft}s` : prof.trait}
+                                </span>
+                              </>
+                            )}
+                          </button>
+                        );
+                      })}
+
+                      {(() => {
+                        const prof = WOOD_PROFILES.coal;
+                        const active = selectedWood === 'coal';
+                        const count = woodStock.coal;
+                        const restockLeft = Math.max(
+                          1,
+                          Math.ceil(prof.restockIntervalSec - woodRestockSec.coal)
+                        );
+                        const isEmpty = xmasCoalUnlocked && count <= 0;
+                        const unavailable = !xmasCoalUnlocked || isEmpty;
+
+                        return (
+                          <button
+                            type="button"
+                            disabled={unavailable}
+                            onClick={() => onSelectWood('coal')}
+                            aria-pressed={active}
+                            title={
+                              !xmasCoalUnlocked
+                                ? 'Play on Christmas Day (Dec 25) to unlock Coal pile'
+                                : isEmpty
+                                ? `Coal pile empty — restocks +1 chunk in ${restockLeft}s`
+                                : `Christmas Coal: ${prof.trait} (${count}/${prof.pileCapacity} in pile)`
+                            }
+                            className={`${
+                              active
+                                ? 'wb-btn-active'
+                                : unavailable
+                                ? 'wb-btn-unavailable cursor-crossed-axes'
+                                : 'wb-btn-amber cursor-pointer'
+                            } px-2.5 py-1.5 text-[10px] flex items-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#ffd166]`}
+                          >
+                            {unavailable && <CrossedAxesIcon />}
+                            <span>XMAS COAL</span>
+                            {!xmasCoalUnlocked ? (
+                              <span className="font-pixel-readout text-sm leading-none text-[#a38e83]">
+                                (DEC 25)
+                              </span>
+                            ) : (
+                              <>
+                                <span
+                                  className={`font-pixel-readout text-sm leading-none ${
+                                    active
+                                      ? 'text-[#160a05]'
+                                      : isEmpty
+                                      ? 'text-[#ff8a70]'
+                                      : 'text-[#160a05]'
+                                  }`}
+                                >
+                                  [{count}/{prof.pileCapacity}]
+                                </span>
+                                <span
+                                  className={`font-pixel-readout text-sm leading-none ${
+                                    active ? 'text-[#2b1507]' : isEmpty ? 'text-[#c7afa0]' : 'text-[#2b1507]'
+                                  }`}
+                                >
+                                  {count < prof.pileCapacity ? `+1 ${restockLeft}s` : prof.trait}
+                                </span>
+                              </>
+                            )}
+                          </button>
+                        );
+                      })()}
+                    </div>
+                  </div>
+                )}
+
                 {openDrawer === 'decor' && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    {decorOptions.map((item) => {
-                      const active = decorState[item.id];
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => onToggleDecor(item.id)}
-                          aria-pressed={active}
-                          className={`${
-                            active ? 'wb-btn-active' : 'wb-btn'
-                          } px-2.5 py-1.5 text-[10px] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#ffd166]`}
-                        >
-                          {active ? '[*] ' : '[ ] '}
-                          {item.label}
-                        </button>
-                      );
-                    })}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {decorOptions.map((item) => {
+                        const respawnAt = decorRespawnAtCare[item.id];
+                        const isBurned =
+                          respawnAt !== undefined && progression.careScore < respawnAt;
+                        const active = !isBurned && decorState[item.id];
+                        const careLeft = isBurned
+                          ? Math.max(1, Math.ceil(respawnAt - progression.careScore))
+                          : 0;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            disabled={isBurned}
+                            onClick={() => onToggleDecor(item.id)}
+                            aria-pressed={active}
+                            title={
+                              isBurned
+                                ? `Burned to ash! Takes 5x longer (${careLeft} more care) to respawn.`
+                                : `Toggle ${item.label}`
+                            }
+                            className={`${
+                              isBurned
+                                ? 'wb-btn-unavailable cursor-crossed-axes text-[#ff8a70]'
+                                : active
+                                ? 'wb-btn-active cursor-pointer'
+                                : 'wb-btn cursor-pointer'
+                            } px-2.5 py-1.5 text-[10px] flex items-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#ffd166]`}
+                          >
+                            {isBurned && <CrossedAxesIcon />}
+                            <span>
+                              {isBurned
+                                ? `ASH // ${item.label} (5x: ${careLeft} CARE)`
+                                : `${active ? '[*] ' : '[ ] '}${item.label}`}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {hasMovedDecor && (
+                      <button
+                        type="button"
+                        onClick={onResetDecorPositions}
+                        title="Return moved decorations to default spots"
+                        className="wb-btn px-2.5 py-1.5 text-[10px] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#ffd166]"
+                      >
+                        RESET POS
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -351,7 +662,18 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       })}
                     </div>
 
-                    {stickTool !== 'poker' && (
+                    {stickTool === 'monkey_hand' && (
+                      <div className="wb-inset flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5">
+                        <span className="font-pixel text-[10px] text-[#ffd166] whitespace-nowrap">
+                          MONKEY HAND
+                        </span>
+                        <span className="font-pixel-readout text-base leading-none text-[#f4eadb]">
+                          DRAG ANY DECOR TO MOVE // HOLD IN FLAMES TO BURN TO ZERO (5x RESPAWN)
+                        </span>
+                      </div>
+                    )}
+
+                    {stickTool !== 'poker' && stickTool !== 'monkey_hand' && (
                       <div className="wb-inset flex flex-wrap items-center justify-between gap-3 px-2.5 py-1.5">
                         <div className="flex items-center gap-2.5">
                           <span className="font-pixel text-[10px] text-[#ffd166] whitespace-nowrap">
@@ -380,7 +702,9 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="font-pixel-readout text-sm text-[#c7afa0] whitespace-nowrap">
-                            HOLD IN FLAMES
+                            {stickTool === 'one_ring'
+                              ? 'DRAWS ALL HEAT & DARKENS ROOM'
+                              : 'HOLD IN FLAMES'}
                           </span>
                           <button
                             type="button"
@@ -445,7 +769,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               visible || openDrawer !== null ? 'pointer-events-auto' : 'pointer-events-none'
             }`}
           >
-            {/* Workbench Top Strip: Title + Hidden Category Drawer Buttons (appear once unlocked) + Utility Gadgets */}
+            {/* Workbench Top Strip: Title + Hidden Category Drawer Buttons + Utility Gadgets */}
             <div className="wb-titlebar flex flex-wrap items-center justify-between gap-2 px-2.5 py-1">
               <div className="flex items-center gap-2">
                 <span className="font-pixel text-[10px] tracking-wider text-[#f4eadb] whitespace-nowrap">
@@ -464,7 +788,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
-                {unlockedCategories.map((cat) => {
+                {drawerCategories.map((cat) => {
                   const isOpen = openDrawer === cat;
                   const isUnseen = unseenCategories[cat];
                   return (
@@ -509,24 +833,59 @@ export const ControlDock: React.FC<ControlDockProps> = ({
             </div>
 
             {/* Workbench Main Controls Row */}
-            <div className="flex flex-wrap md:flex-nowrap items-center justify-between gap-3 px-3 py-2.5">
-              {/* Add Wood + Stepped Fuel Bar */}
-              <div className="flex items-center gap-3 shrink-0">
+            <div className="flex flex-wrap md:flex-nowrap items-center justify-between gap-2.5 px-3 py-2.5">
+              {/* Add Wood + Fire On/Off + Stepped Fuel Bar */}
+              <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
+                  disabled={selectedPileEmpty}
                   onClick={onAddWood}
-                  className={`wb-btn-amber px-3 py-2 text-[11px] font-bold tracking-wide whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#ffd166] ${
-                    woodPulse ? 'translate-y-[1px] brightness-110' : ''
+                  title={
+                    selectedPileEmpty
+                      ? `${WOOD_PROFILES[selectedWood].label} pile empty — restocks +1 in ${selectedPileRestockLeft}s`
+                      : 'Add wood to fire (Space / W)'
+                  }
+                  className={`${
+                    selectedPileEmpty
+                      ? 'wb-btn-unavailable cursor-crossed-axes text-[#ff8a70]'
+                      : 'wb-btn-amber cursor-pointer'
+                  } px-2.5 py-2 text-[10px] font-bold tracking-wide flex items-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#ffd166] ${
+                    woodPulse && !selectedPileEmpty ? 'translate-y-[1px] brightness-110' : ''
                   }`}
                 >
-                  + ADD WOOD
+                  {selectedPileEmpty ? (
+                    <>
+                      <CrossedAxesIcon />
+                      <span>EMPTY ({selectedPileRestockLeft}s)</span>
+                    </>
+                  ) : selectedWood === 'mixed' ? (
+                    <span>+ ADD WOOD</span>
+                  ) : (
+                    <span>
+                      + {WOOD_PROFILES[selectedWood].label} ({selectedPileCount})
+                    </span>
+                  )}
                 </button>
 
-                <div className="wb-inset px-2 py-1 min-w-[116px]">
+                <button
+                  type="button"
+                  onClick={onToggleFireLit}
+                  aria-pressed={fireLit}
+                  title="Toggle fireplace fire on or off (L)"
+                  className={`${
+                    fireLit ? 'wb-btn-active' : 'wb-btn'
+                  } px-2 py-2 text-[10px] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#ffd166]`}
+                >
+                  {fireLit ? 'FIRE ON' : 'FIRE OFF'}
+                </button>
+
+                <div className="wb-inset px-2 py-1 min-w-[110px]">
                   <div className="flex items-center justify-between gap-2 text-[9px] leading-none mb-1">
-                    <span className="text-[#ffd166] whitespace-nowrap">{intensityLabel}</span>
+                    <span className={fireLit ? 'text-[#ffd166]' : 'text-[#9d8b80]'}>
+                      {intensityLabel}
+                    </span>
                     <span className="font-pixel-readout text-sm leading-none text-[#d6c2b0] whitespace-nowrap">
-                      {logCount} LOGS
+                      {logCount} {selectedWood === 'coal' ? 'PCS' : 'LOGS'}
                     </span>
                   </div>
                   <div
@@ -553,7 +912,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               </div>
 
               {/* Fire Speed Control */}
-              <div className="flex flex-col gap-0.5 flex-1 min-w-[138px] max-w-[200px]">
+              <div className="flex flex-col gap-0.5 flex-1 min-w-[126px] max-w-[186px]">
                 <div className="flex items-center justify-between text-[9px] leading-none">
                   <label htmlFor="fire-speed-slider" className="text-[#d6c2b0] whitespace-nowrap">
                     SPEED
@@ -583,7 +942,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                   aria-label={soundEnabled ? 'Mute crackling fire audio' : 'Enable crackling fire audio'}
                   className={`${
                     soundEnabled ? 'wb-btn-active' : 'wb-btn'
-                  } px-2.5 py-1.5 text-[10px] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#ffd166]`}
+                  } px-2 py-1.5 text-[10px] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#ffd166]`}
                 >
                   {soundEnabled ? 'SFX ON' : 'SFX OFF'}
                 </button>
@@ -595,12 +954,12 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                   value={volume}
                   onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
                   aria-label="Crackling fire volume"
-                  className="wb-slider w-16"
+                  className="wb-slider w-14"
                 />
               </div>
 
               {/* Fire-Care Progression Meter */}
-              <div className="wb-inset px-2 py-1 min-w-[116px] shrink-0">
+              <div className="wb-inset px-2 py-1 min-w-[110px] shrink-0">
                 <div className="flex items-center justify-between gap-2 text-[9px] leading-none mb-1">
                   <span className="text-[#d6c2b0] whitespace-nowrap">CARE</span>
                   <span className="font-pixel-readout text-sm leading-none text-[#ffd166] whitespace-nowrap">
