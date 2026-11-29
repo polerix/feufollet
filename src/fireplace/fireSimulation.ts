@@ -8,21 +8,36 @@
  * high-contrast advected flame physics, and rising glowing pixel embers.
  */
 
-import { HearthDecorRenderer } from './decorRenderer';
+import { DecorPivotTransform, HearthDecorRenderer } from './decorRenderer';
 import { EmberContextBounds, EmberParticleSystem } from './emberParticles';
 import { IronFirePoker } from './ironPoker';
+import { FallingDropKind, FallingDropManager } from './fallingDrops';
+import { FlameTechniqueId, ProceduralFlameEngine } from './proceduralFlames';
 import {
+  BurnedVisitorsMap,
+  ConsumableStock,
+  ConsumableToolId,
+  createEmptyConsumableStock,
   DecorItemId,
   DecorOffsets,
   DEFAULT_DECOR_STATE,
   HearthDecorState,
+  isConsumableTool,
+  isStockingSeason,
+  ITEMS_PER_BAG,
   MagicFireTheme,
+  MAX_EXTRA_BAGS,
   PaperKind,
+  PinnedVisitorsMap,
+  SMILE_FOOD_IDS,
+  SmileFoodId,
+  SMILES_TO_UNLOCK_EXTRA_BAGS,
   StickToolKind,
+  VisitorId,
   WOOD_PROFILES,
   WoodChoice,
 } from './progression';
-import { SantaChimneyEvent, SantaEventType } from './santaChimney';
+import { ChimneyVisitorManager, VisitorAudioEvent } from './chimneyVisitors';
 
 export interface FireStats {
   fuel: number;        // 0.0 (off) .. 0.20 (smoldering embers) .. 1.0 (roaring blaze)
@@ -35,7 +50,13 @@ export interface FireStats {
   oneRingPower: number;// 0..1 active One Ring dark/heat-draw power
 }
 
-export type StickFxKind = 'sizzle' | 'voodoo' | 'one_ring';
+export type StickFxKind = 'sizzle' | 'voodoo' | 'one_ring' | 'burn';
+
+export interface DropEventPayload {
+  type: 'landed' | 'stashed' | 'burned' | 'hung_bag' | 'stashed_coal_bundle';
+  kind: FallingDropKind;
+  pan: number;
+}
 
 export interface PokerActionResult {
   insideFirebox: boolean;
@@ -43,6 +64,9 @@ export interface PokerActionResult {
   crackedWood: boolean;
   grabbedLog: boolean;
   grabbedDecor: boolean;
+  grabbedVisitor: boolean;
+  grabbedDrop?: boolean;
+  wrongStickVisitor?: boolean;
 }
 
 type LogKind =
@@ -79,10 +103,11 @@ interface StackedLog {
   seed: number;
   charAge: number;    // 0 = freshly dropped wood, 1 = deeply charred glowing log
   resource: number;   // remaining burnable wood mass (1.0 full -> 0 consumed -> null)
-  burnRate: number;   // archetype-specific resource burn multiplier
-  heatMult: number;   // archetype-specific flame heat multiplier
-  sparkMult: number;  // archetype-specific spark/ember emission multiplier
-  crackleMult: number;// archetype-specific audio crackle multiplier
+  burnRate: number;       // archetype-specific resource burn multiplier
+  heatMult: number;       // archetype-specific radiant heat multiplier
+  brightnessMult: number; // archetype-specific visible flame/room luminance multiplier
+  sparkMult: number;      // archetype-specific spark/ember emission multiplier
+  crackleMult: number;    // archetype-specific audio crackle multiplier
 }
 
 interface FallingLog {
@@ -119,12 +144,13 @@ interface BurningPaper {
 
 function getKindProfile(kind: LogKind) {
   if (kind === 'log_chunk') {
-    return { burnRate: 1.38, heatMult: 1.06, sparkMult: 1.25, crackleMult: 1.15 };
+    return { burnRate: 1.38, heatMult: 1.06, brightnessMult: 1.0, sparkMult: 1.25, crackleMult: 1.15 };
   }
   const p = WOOD_PROFILES[kind];
   return {
     burnRate: p.burnRate,
     heatMult: p.heatMult,
+    brightnessMult: p.brightnessMult,
     sparkMult: p.sparkMult,
     crackleMult: p.crackleMult,
   };
@@ -190,10 +216,6 @@ function smoothNoise2D(x: number, y: number): number {
   const d = hash2(ix + 1, iy + 1);
 
   return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
-}
-
-function fbm2D(x: number, y: number): number {
-  return smoothNoise2D(x, y) * 0.64 + smoothNoise2D(x * 2.05 + 13.7, y * 2.09 + 7.1) * 0.36;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -352,7 +374,6 @@ export class FireplaceSimulation {
   private hearthY = 40;
 
   private heat!: Float32Array;
-  private heatNext!: Float32Array;
   private lightMap!: Float32Array;
   private lightTemp!: Float32Array;
   private logMask!: Uint8Array;
@@ -366,10 +387,12 @@ export class FireplaceSimulation {
   private bloomCtx: CanvasRenderingContext2D;
   private bloomImageData!: ImageData;
 
+  private proceduralFlames = new ProceduralFlameEngine();
+  private flameTechnique: FlameTechniqueId = 'hybrid';
   private embers = new EmberParticleSystem();
   private poker = new IronFirePoker();
   private decorRenderer = new HearthDecorRenderer();
-  private santa = new SantaChimneyEvent();
+  private visitors = new ChimneyVisitorManager();
 
   private viewportW = 1280;
   private viewportH = 720;
@@ -391,13 +414,37 @@ export class FireplaceSimulation {
   private careScore = 0;
   private fireLit = true;
 
-  // Interactive click-and-hold poker & Monkey Hand dragging state
+  // Interactive click-and-hold poker, Monkey Hand & visitor dragging state (with gravity pivot from grab origin)
   private grabbedLogId: number | null = null;
+  private grabLogHitT = 0;       // -1 (left end) .. +1 (right end) where poker hooked the log
+  private grabLogAngle = 0;      // current gravity-pivoted angle in radians
+  private grabLogAngularVel = 0;
+  private grabLogDragVelX = 0;
+  private grabLogDragVelY = 0;
+
   private grabbedDecorId: DecorItemId | null = null;
   private grabDecorAnchorX = 0;
   private grabDecorAnchorY = 0;
   private grabDecorStartDx = 0;
   private grabDecorStartDy = 0;
+  private decorPivots: Partial<
+    Record<
+      DecorItemId,
+      {
+        localGrabNormX: number; // grab origin offset relative to box center in normalized coords
+        localGrabNormY: number;
+        pivotNormX: number;
+        pivotNormY: number;
+        lastPivotNormX: number;
+        lastPivotNormY: number;
+        velX: number;
+        velY: number;
+        angle: number;
+        angularVel: number;
+      }
+    >
+  > = {};
+
   private grabOffsetX = 0;
   private grabOffsetY = 0;
   private lastDragGridX = 0;
@@ -413,7 +460,24 @@ export class FireplaceSimulation {
   private onWoodBreak?: (pan: number) => void;
   private onDecorOffsetsChange?: (offsets: DecorOffsets) => void;
   private onDecorBurned?: (id: DecorItemId) => void;
-  private onSantaEvent?: (event: SantaEventType, pan: number) => void;
+  private onVisitorAudio?: (event: VisitorAudioEvent, pan: number) => void;
+  private onVisitorSpawned?: (spawnedAtMs: number) => void;
+  private onPinnedVisitorsChange?: (pinned: PinnedVisitorsMap) => void;
+  private onVisitorBurned?: (id: VisitorId) => void;
+  private onToolBurned?: (tool: ConsumableToolId, pan: number) => void;
+  private onDropEvent?: (ev: DropEventPayload) => void;
+  private onVoodooGhost?: (pan: number) => void;
+  private onPerfectCook?: (food: SmileFoodId, pan: number) => void;
+
+  // Falling item drops (1/2 regular, 1/10 goblin One Ring, Dubbi bags, Santa coal) & seasonal stocking/burlap sack count
+  private drops = new FallingDropManager();
+  private unlockedRegularConsumables: Array<Exclude<ConsumableToolId, 'one_ring'>> = [];
+  private depletedRegularConsumables: Array<Exclude<ConsumableToolId, 'one_ring'>> = [];
+  private toolStock: ConsumableStock = createEmptyConsumableStock();
+  private sackItemCount = 0;
+  private extraBags = 0;
+  private maxBagCapacity = ITEMS_PER_BAG * 2;
+  private smileCount = 0;
 
   private fuel = 0.64;
   private speed = 1.0;
@@ -422,16 +486,9 @@ export class FireplaceSimulation {
   private flareBoost = 0;
   private liveHeat = 0.64;
   private activeHeatMult = 1.0;
+  private activeBrightnessMult = 1.0;
+  private coalFraction = 0;
   private activeCrackleMult = 1.0;
-
-  // Wandering plume anchors for dramatic multi-peak flame silhouette
-  private plumes = [
-    { baseOffset: -0.35, phase: 0.4, freq: 1.2, weight: 0.78 },
-    { baseOffset: -0.15, phase: 2.1, freq: 0.95, weight: 1.0 },
-    { baseOffset: 0.04,  phase: 4.0, freq: 1.12, weight: 1.12 },
-    { baseOffset: 0.22,  phase: 1.3, freq: 0.88, weight: 1.02 },
-    { baseOffset: 0.37,  phase: 5.2, freq: 1.28, weight: 0.84 },
-  ];
 
   constructor(viewportW: number, viewportH: number, onAutoLogDrop?: () => void) {
     this.onAutoLogDrop = onAutoLogDrop;
@@ -476,8 +533,58 @@ export class FireplaceSimulation {
     this.onDecorBurned = onBurned;
   }
 
-  public setSantaCallback(cb?: (event: SantaEventType, pan: number) => void): void {
-    this.onSantaEvent = cb;
+  public setVisitorCallbacks(
+    onAudio?: (event: VisitorAudioEvent, pan: number) => void,
+    onSpawned?: (spawnedAtMs: number) => void,
+    onPinnedChange?: (pinned: PinnedVisitorsMap) => void,
+    onBurned?: (id: VisitorId) => void
+  ): void {
+    this.onVisitorAudio = onAudio;
+    this.onVisitorSpawned = onSpawned;
+    this.onPinnedVisitorsChange = onPinnedChange;
+    this.onVisitorBurned = onBurned;
+  }
+
+  public setVisitorPersistedState(
+    lastVisitorSpawnMs: number,
+    pinnedVisitors: PinnedVisitorsMap,
+    burnedVisitorsByDate: BurnedVisitorsMap
+  ): void {
+    this.visitors.setPersistedState(lastVisitorSpawnMs, pinnedVisitors, burnedVisitorsByDate);
+  }
+
+  public setDropCallbacks(
+    onToolBurned?: (tool: ConsumableToolId, pan: number) => void,
+    onDropEvent?: (ev: DropEventPayload) => void,
+    onVoodooGhost?: (pan: number) => void,
+    onPerfectCook?: (food: SmileFoodId, pan: number) => void
+  ): void {
+    this.onToolBurned = onToolBurned;
+    this.onDropEvent = onDropEvent;
+    this.onVoodooGhost = onVoodooGhost;
+    this.onPerfectCook = onPerfectCook;
+  }
+
+  public setConsumableState(
+    unlockedRegular: Array<Exclude<ConsumableToolId, 'one_ring'>>,
+    depletedRegular: Array<Exclude<ConsumableToolId, 'one_ring'>>,
+    sackItemCount: number,
+    toolStock: ConsumableStock,
+    extraBags = 0,
+    maxBagCapacity = ITEMS_PER_BAG * 2,
+    smileCount = 0
+  ): void {
+    this.unlockedRegularConsumables = unlockedRegular;
+    this.depletedRegularConsumables = depletedRegular;
+    this.sackItemCount = sackItemCount;
+    this.toolStock = { ...toolStock };
+    this.extraBags = extraBags;
+    this.maxBagCapacity = maxBagCapacity;
+    this.smileCount = smileCount;
+  }
+
+  public isPointOverDrop(normX: number, normY: number): boolean {
+    return this.drops.hitTest(normX, normY) !== null;
   }
 
   public setCareScore(score: number): void {
@@ -486,6 +593,14 @@ export class FireplaceSimulation {
 
   public setMagicTheme(theme: MagicFireTheme): void {
     this.magicTheme = theme;
+  }
+
+  public setFlameTechnique(technique: FlameTechniqueId): void {
+    this.flameTechnique = technique;
+  }
+
+  public getFlameTechnique(): FlameTechniqueId {
+    return this.flameTechnique;
   }
 
   public setSparklesEnabled(enabled: boolean): void {
@@ -516,7 +631,7 @@ export class FireplaceSimulation {
   public setFireLit(lit: boolean): void {
     if (this.fireLit === lit) return;
     this.fireLit = lit;
-    this.santa.notifyFireToggled(lit);
+    this.visitors.notifyFireToggled(lit);
     if (lit) {
       this.flareBoost = 0.55;
       if (this.stackedLogs.filter((l) => l.burnStage !== 'ash_third').length === 0) {
@@ -621,6 +736,7 @@ export class FireplaceSimulation {
         resource,
         burnRate: prof.burnRate,
         heatMult: prof.heatMult,
+        brightnessMult: prof.brightnessMult,
         sparkMult: prof.sparkMult,
         crackleMult: prof.crackleMult,
       };
@@ -658,11 +774,11 @@ export class FireplaceSimulation {
 
     const total = nextW * nextH;
     this.heat = new Float32Array(total);
-    this.heatNext = new Float32Array(total);
     this.lightMap = new Float32Array(total);
     this.lightTemp = new Float32Array(total);
     this.logMask = new Uint8Array(total);
     this.logCharMap = new Float32Array(total);
+    this.proceduralFlames.resize(nextW, nextH);
 
     this.pixelCanvas.width = nextW;
     this.pixelCanvas.height = nextH;
@@ -818,6 +934,18 @@ export class FireplaceSimulation {
     );
   }
 
+  public isPointOverVisitor(normX: number, normY: number): boolean {
+    const cellSize = Math.min(this.viewportW / Math.max(1, this.gridW), this.viewportH / Math.max(1, this.gridH));
+    return this.visitors.isPointOverCatchable(
+      normX,
+      normY,
+      this.poker.getTool(),
+      this.viewportW,
+      this.viewportH,
+      cellSize
+    );
+  }
+
   public setSpeed(nextSpeed: number): void {
     this.speed = clamp(nextSpeed, 0.25, 2.5);
   }
@@ -842,7 +970,9 @@ export class FireplaceSimulation {
   private computeFuelFromWoodResources(): number {
     let totalMass = 0;
     let heatWeightSum = 0;
+    let brightnessWeightSum = 0;
     let crackleWeightSum = 0;
+    let coalWeightSum = 0;
     let activeWeight = 0;
 
     for (let i = 0; i < this.stackedLogs.length; i++) {
@@ -853,33 +983,41 @@ export class FireplaceSimulation {
       } else if (log.burnStage === 'embers_third') {
         contrib = clamp(log.resource, 0, 1) * 0.68;
       } else if (log.burnStage === 'separate_thirds') {
-        contrib = clamp(log.resource, 0, 1) * 0.54;
+        contrib = clamp(log.resource, 0, 1) * (log.kind === 'coal' ? 0.92 : 0.54);
       } else {
         contrib = clamp(log.resource, 0, 1.25);
       }
       totalMass += contrib;
       if (log.burnStage !== 'ash_third' && contrib > 0.02) {
         heatWeightSum += log.heatMult * contrib;
+        brightnessWeightSum += log.brightnessMult * contrib;
         crackleWeightSum += log.crackleMult * contrib;
+        if (log.kind === 'coal') coalWeightSum += contrib;
         activeWeight += contrib;
       }
     }
 
     if (activeWeight > 0.05) {
-      this.activeHeatMult = clamp(heatWeightSum / activeWeight, 0.82, 1.42);
-      this.activeCrackleMult = clamp(crackleWeightSum / activeWeight, 0.45, 1.85);
+      this.activeHeatMult = clamp(heatWeightSum / activeWeight, 0.82, 1.58);
+      this.activeBrightnessMult = clamp(brightnessWeightSum / activeWeight, 0.36, 1.2);
+      this.activeCrackleMult = clamp(crackleWeightSum / activeWeight, 0.35, 1.85);
+      this.coalFraction = clamp(coalWeightSum / activeWeight, 0, 1);
     } else {
       this.activeHeatMult = 1.0;
+      this.activeBrightnessMult = 1.0;
       this.activeCrackleMult = 1.0;
+      this.coalFraction = 0;
     }
 
     // Map ~0..5.8 units of wood resource onto cozy fuel range 0.20..1.0
     return clamp(0.20 + (totalMass / 5.8) * 0.80, 0.20, 1.0);
   }
 
-  private generateNextLogSpec(): StackedLog {
+  private generateNextLogSpec(forcedKind?: LogKind): StackedLog {
     let kind: LogKind;
-    if (this.selectedWood === 'mixed') {
+    if (forcedKind) {
+      kind = forcedKind;
+    } else if (this.selectedWood === 'mixed') {
       const idx = (this.logKindCursor + (Math.random() < 0.25 ? 1 : 0)) % LOG_ROTATION.length;
       this.logKindCursor = (this.logKindCursor + 1) % LOG_ROTATION.length;
       kind = LOG_ROTATION[idx];
@@ -914,6 +1052,7 @@ export class FireplaceSimulation {
           : 1.0,
       burnRate: prof.burnRate,
       heatMult: prof.heatMult,
+      brightnessMult: prof.brightnessMult,
       sparkMult: prof.sparkMult,
       crackleMult: prof.crackleMult,
     };
@@ -992,7 +1131,7 @@ export class FireplaceSimulation {
       this.careScore += 4.0;
       if (!this.fireLit) {
         this.fireLit = true;
-        this.santa.notifyFireToggled(true);
+        this.visitors.notifyFireToggled(true);
       }
     }
     this.flareBoost = clamp(this.flareBoost + 0.44, 0, 0.78);
@@ -1020,9 +1159,46 @@ export class FireplaceSimulation {
   }
 
   /**
+   * Drops one or more slow-burning, high-heat, dim holiday coal lumps directly into the firebox
+   * (used when tossing bagged coal or dragging Santa's coal drop straight into the flames).
+   */
+  public tossCoalFromBag(count = 1): FireStats {
+    this.unattendedSec = 0;
+    this.careScore += 2.6 * Math.min(4, count);
+    if (!this.fireLit) {
+      this.fireLit = true;
+      this.visitors.notifyFireToggled(true);
+    }
+    // Coal smolders deeply without big bright flare-ups
+    this.flareBoost = clamp(this.flareBoost + 0.14, 0, 0.48);
+
+    const safeCount = clamp(Math.round(count), 1, 6);
+    const { cavityW, center } = this.getCavityMetrics();
+
+    for (let d = 0; d < safeCount; d++) {
+      const spec = this.generateNextLogSpec('coal');
+      const dropX = center + spec.cx * cavityW;
+      const targetY = this.hearthY - 1 - spec.yFromBase;
+
+      this.fallingLogs.push({
+        spec,
+        x: dropX,
+        y: Math.max(4, targetY - 14 - d * 3),
+        targetY,
+        vy: 15,
+        widthPx: clamp(Math.round(cavityW * spec.length), 5, 16),
+      });
+    }
+
+    this.fuel = clamp(Math.max(this.fuel + 0.08, this.computeFuelFromWoodResources() + 0.06), 0.20, 1.0);
+    return this.getStats();
+  }
+
+  /**
    * Activates the active stick tool at pointerdown:
-   * - Poker: checks if a log/third is hooked
-   * - Monkey Hand: checks if a placed decoration is grabbed
+   * - First checks if pointer hits an active or pinned chimney visitor (requires matching stick!)
+   * - Monkey Hand: checks if a placed decoration is grabbed (recording exact grab origin for gravity pivot)
+   * - Poker: checks if a log/third is hooked (recording exact hitT along the log for gravity pivot)
    */
   public beginPokerInteraction(normX: number, normY: number): PokerActionResult {
     this.unattendedSec = 0;
@@ -1036,8 +1212,125 @@ export class FireplaceSimulation {
     this.lastDragGridY = gy;
 
     const tool = this.poker.getTool();
+    const cellSize = Math.min(this.viewportW / Math.max(1, this.gridW), this.viewportH / Math.max(1, this.gridH));
 
-    // Monkey Hand on a Stick can grab & move decorations anywhere on screen (walls, mantel, firebox)!
+    // 0. Check falling/hearth collectible items first (requires Pointy Stick to pick up; cannot pick up stockings/bags!)
+    const hitDrop = this.drops.hitTest(normX, normY);
+    if (hitDrop) {
+      this.grabbedLogId = null;
+      this.grabbedDecorId = null;
+      if (tool === 'pointy_stick') {
+        const dropGrab = this.drops.tryGrab(normX, normY);
+        if (dropGrab.grabbed) {
+          this.poker.moveTo(normX, normY, true);
+          return {
+            insideFirebox: true,
+            hitWood: false,
+            crackedWood: false,
+            grabbedLog: false,
+            grabbedDecor: false,
+            grabbedVisitor: false,
+            grabbedDrop: true,
+          };
+        }
+      } else {
+        this.drops.addCallout('USE POINTY STICK!', normX, Math.max(0.18, normY - 0.05), '#ffd166');
+        return {
+          insideFirebox: false,
+          hitWood: false,
+          crackedWood: false,
+          grabbedLog: false,
+          grabbedDecor: false,
+          grabbedVisitor: false,
+          grabbedDrop: false,
+        };
+      }
+    }
+
+    // 0b. Pointy Stick can pick up items, but explicitly CANNOT pick up hung stockings or burlap sacks!
+    if (tool === 'pointy_stick') {
+      const decorBounds = {
+        gridW: this.gridW,
+        gridH: this.gridH,
+        sideWidth: this.sideWidth,
+        hearthY: this.hearthY,
+      };
+      const hitDecor = this.decorRenderer.hitTest(
+        normX,
+        normY,
+        this.viewportW,
+        this.viewportH,
+        decorBounds,
+        this.decorState,
+        this.decorOffsets
+      );
+      const extraBagBoxes = this.decorRenderer.getExtraBagHitBoxes(
+        this.viewportW,
+        this.viewportH,
+        decorBounds,
+        this.extraBags
+      );
+      const hitExtraBag = extraBagBoxes.some(
+        (b) =>
+          normX >= b.x - 0.018 &&
+          normX <= b.x + b.w + 0.018 &&
+          normY >= b.y - 0.018 &&
+          normY <= b.y + b.h + 0.018
+      );
+      if (
+        hitExtraBag ||
+        (hitDecor && (hitDecor.id === 'stocking_left' || hitDecor.id === 'stocking_right'))
+      ) {
+        this.drops.addCallout(
+          isStockingSeason() ? "CAN'T PICK UP STOCKING" : "CAN'T PICK UP BAG",
+          normX,
+          Math.max(0.18, normY - 0.05),
+          '#ff9c7a'
+        );
+        return {
+          insideFirebox: false,
+          hitWood: false,
+          crackedWood: false,
+          grabbedLog: false,
+          grabbedDecor: false,
+          grabbedVisitor: false,
+          grabbedDrop: false,
+        };
+      }
+    }
+
+    // 1. Check chimney visitors (active roamers & pinned hearth visitors) with the currently equipped stick!
+    const visitorGrab = this.visitors.tryGrab(normX, normY, tool, this.viewportW, this.viewportH, cellSize);
+    if (visitorGrab.status === 'caught') {
+      this.grabbedLogId = null;
+      this.grabbedDecorId = null;
+      this.poker.moveTo(normX, normY, true);
+      this.onVisitorAudio?.('catch', visitorGrab.pan);
+      return {
+        insideFirebox: true,
+        hitWood: false,
+        crackedWood: false,
+        grabbedLog: false,
+        grabbedDecor: false,
+        grabbedVisitor: true,
+      };
+    }
+    if (visitorGrab.status === 'wrong_stick') {
+      this.grabbedLogId = null;
+      this.grabbedDecorId = null;
+      this.onVisitorAudio?.('dodge', visitorGrab.pan);
+      return {
+        insideFirebox: false,
+        hitWood: false,
+        crackedWood: false,
+        grabbedLog: false,
+        grabbedDecor: false,
+        grabbedVisitor: false,
+        wrongStickVisitor: true,
+      };
+    }
+
+    // 2. Monkey Hand on a Stick grabs & moves individual decorations with gravity pivot around grab origin!
     if (tool === 'monkey_hand') {
       this.grabbedLogId = null;
       const hitDecor = this.decorRenderer.hitTest(
@@ -1061,11 +1354,40 @@ export class FireplaceSimulation {
         const curOff = this.decorOffsets[hitDecor.id] ?? { dx: 0, dy: 0 };
         this.grabDecorStartDx = curOff.dx;
         this.grabDecorStartDy = curOff.dy;
+
+        const prevAngle = this.decorPivots[hitDecor.id]?.angle ?? 0;
+        this.decorPivots[hitDecor.id] = {
+          localGrabNormX: normX - hitDecor.cx,
+          localGrabNormY: normY - hitDecor.cy,
+          pivotNormX: normX,
+          pivotNormY: normY,
+          lastPivotNormX: normX,
+          lastPivotNormY: normY,
+          velX: 0,
+          velY: 0,
+          angle: prevAngle,
+          angularVel: 0,
+        };
+
         this.poker.moveTo(normX, normY, true);
-        return { insideFirebox: true, hitWood: false, crackedWood: false, grabbedLog: false, grabbedDecor: true };
+        return {
+          insideFirebox: true,
+          hitWood: false,
+          crackedWood: false,
+          grabbedLog: false,
+          grabbedDecor: true,
+          grabbedVisitor: false,
+        };
       }
       this.grabbedDecorId = null;
-      return { insideFirebox: true, hitWood: false, crackedWood: false, grabbedLog: false, grabbedDecor: false };
+      return {
+        insideFirebox: true,
+        hitWood: false,
+        crackedWood: false,
+        grabbedLog: false,
+        grabbedDecor: false,
+        grabbedVisitor: false,
+      };
     }
 
     const cavityLeft = this.sideWidth + 1;
@@ -1074,34 +1396,79 @@ export class FireplaceSimulation {
 
     if (!insideFirebox) {
       this.grabbedLogId = null;
-      return { insideFirebox: false, hitWood: false, crackedWood: false, grabbedLog: false, grabbedDecor: false };
+      return {
+        insideFirebox: false,
+        hitWood: false,
+        crackedWood: false,
+        grabbedLog: false,
+        grabbedDecor: false,
+        grabbedVisitor: false,
+      };
     }
 
     if (tool !== 'poker') {
       this.grabbedLogId = null;
-      return { insideFirebox: true, hitWood: false, crackedWood: false, grabbedLog: false, grabbedDecor: false };
+      return {
+        insideFirebox: true,
+        hitWood: false,
+        crackedWood: false,
+        grabbedLog: false,
+        grabbedDecor: false,
+        grabbedVisitor: false,
+      };
     }
 
+    // 3. Iron Poker hooks a burning log/third at exact hitT for gravity-pivoted dragging!
     const hit = this.hitTestLogs(gx, gy, 0.5);
     if (hit) {
       const seg = this.getLogSegment(hit.log);
       this.grabbedLogId = hit.log.id;
+      this.grabLogHitT = clamp(hit.hitT, -0.95, 0.95);
+      this.grabLogAngle = Math.atan2(hit.log.slope, Math.max(2, seg.halfLen * 2));
+      this.grabLogAngularVel = 0;
+      this.grabLogDragVelX = 0;
+      this.grabLogDragVelY = 0;
       this.grabOffsetX = seg.midX - gx;
       this.grabOffsetY = seg.midY - gy;
       hit.log.vx = 0;
       hit.log.vy = 0;
       hit.log.vSlope = 0;
-      return { insideFirebox: true, hitWood: true, crackedWood: false, grabbedLog: true, grabbedDecor: false };
+      return {
+        insideFirebox: true,
+        hitWood: true,
+        crackedWood: false,
+        grabbedLog: true,
+        grabbedDecor: false,
+        grabbedVisitor: false,
+      };
     }
 
     this.grabbedLogId = null;
-    return { insideFirebox: true, hitWood: false, crackedWood: false, grabbedLog: false, grabbedDecor: false };
+    return {
+      insideFirebox: true,
+      hitWood: false,
+      crackedWood: false,
+      grabbedLog: false,
+      grabbedDecor: false,
+      grabbedVisitor: false,
+    };
   }
 
   /**
-   * Moves the active stick during click-and-hold; drags either a hooked log (Poker) or a grabbed decoration (Monkey Hand).
+   * Moves the active stick during click-and-hold; drags caught visitors, decorations (Monkey Hand),
+   * or logs (Poker) — all pivoting under gravity from the exact grab origin!
    */
-  public dragPokerTo(normX: number, normY: number, dragActive: boolean): { movedLog: boolean; movedDecor: boolean } {
+  public dragPokerTo(
+    normX: number,
+    normY: number,
+    dragActive: boolean
+  ): {
+    movedLog: boolean;
+    movedDecor: boolean;
+    movedVisitor: boolean;
+    movedDrop: boolean;
+    scrapedFirebox: boolean;
+  } {
     this.unattendedSec = 0;
     const gx = normX * this.gridW;
     const gy = normY * this.gridH;
@@ -1113,9 +1480,25 @@ export class FireplaceSimulation {
     this.lastDragGridX = gx;
     this.lastDragGridY = gy;
 
+    // 0. Dragging a falling/hearth collectible item (gravity-pivoted from grab origin!)
+    if (this.drops.isDraggingDrop()) {
+      this.drops.dragTo(normX, normY);
+      this.poker.moveTo(normX, normY, true);
+      return { movedLog: false, movedDecor: false, movedVisitor: false, movedDrop: true, scrapedFirebox: false };
+    }
+
+    // 1. Dragging a caught chimney visitor
+    if (this.visitors.getGrabbedVisitorId() !== null) {
+      this.visitors.dragGrabbedTo(normX, normY);
+      this.poker.moveTo(normX, normY, true);
+      return { movedLog: false, movedDecor: false, movedVisitor: true, movedDrop: false, scrapedFirebox: false };
+    }
+
     let movedLog = false;
     let movedDecor = false;
+    let scrapedFirebox = false;
 
+    // 2. Dragging a hearth decoration with Monkey Hand (gravity-pivoted around grab origin!)
     if (this.poker.getTool() === 'monkey_hand' && this.grabbedDecorId !== null) {
       const nextDx = clamp(this.grabDecorStartDx + (normX - this.grabDecorAnchorX), -0.62, 0.62);
       const nextDy = clamp(this.grabDecorStartDy + (normY - this.grabDecorAnchorY), -0.62, 0.62);
@@ -1123,31 +1506,61 @@ export class FireplaceSimulation {
         ...this.decorOffsets,
         [this.grabbedDecorId]: { dx: nextDx, dy: nextDy },
       };
+      const piv = this.decorPivots[this.grabbedDecorId];
+      if (piv) {
+        piv.pivotNormX = clamp(normX, 0.02, 0.98);
+        piv.pivotNormY = clamp(normY, 0.02, 0.98);
+      }
       movedDecor = true;
       this.poker.moveTo(normX, normY, true);
-      return { movedLog: false, movedDecor: true };
+      return { movedLog: false, movedDecor: true, movedVisitor: false, movedDrop: false, scrapedFirebox: false };
     }
 
+    // 3. Dragging a burning log/third with Iron Poker (gravity-pivoted around grab origin!)
     if (dragActive && this.grabbedLogId !== null) {
       const log = this.stackedLogs.find((l) => l.id === this.grabbedLogId);
       if (log) {
         const { cavityW, center, baseY } = this.getCavityMetrics();
-        const halfMargin = log.length * 0.46;
-        const desiredMidX = gx + this.grabOffsetX;
-        const desiredMidY = gy + this.grabOffsetY;
+        const { effLength } = this.getEffectiveDimensions(log);
+        const halfLen = clamp(cavityW * effLength * 0.5, 1.8, 16);
+        const halfMargin = effLength * 0.46;
+
+        // Track drag acceleration so whipping the poker swings the hanging end naturally!
+        const ax = clamp(dx - this.grabLogDragVelX, -4, 4);
+        this.grabLogDragVelX = dx * 0.65;
+        this.grabLogDragVelY = dy * 0.65;
+
+        // Lever arm from grab origin to log center of mass along the log axis
+        const lever = -this.grabLogHitT * halfLen;
+        const cosA = Math.cos(this.grabLogAngle);
+        const sinA = Math.sin(this.grabLogAngle);
+        const comDx = lever * cosA;
+        const comDy = lever * sinA;
+
+        // Gravity torque pulls the heavier un-held end downward around the grab origin (+comDx => clockwise +angle)
+        const gravTorque = comDx * 0.62;
+        const inertiaTorque = ax * 0.18 * (Math.abs(lever) > 0.5 ? Math.sign(lever) * Math.max(0.4, Math.abs(sinA)) : 0.8);
+        this.grabLogAngularVel = (this.grabLogAngularVel + gravTorque * 0.045 + inertiaTorque) * 0.86;
+        this.grabLogAngle = clamp(this.grabLogAngle + this.grabLogAngularVel * 0.16, -0.78, 0.78);
+
+        // Compute log midpoint strictly from the grab origin (gx, gy) + rotated lever arm!
+        const newCos = Math.cos(this.grabLogAngle);
+        const newSin = Math.sin(this.grabLogAngle);
+        const desiredMidX = gx + lever * newCos;
+        const desiredMidY = gy + lever * newSin;
 
         const nextCx = clamp((desiredMidX - center) / cavityW, -0.45 + halfMargin, 0.45 - halfMargin);
         const nextYFromBase = clamp(baseY - desiredMidY, 0.9, Math.max(10, this.hearthY - 12));
 
         const moveDist = Math.hypot(dx, dy);
-        log.cx = lerp(log.cx, nextCx, 0.72);
-        log.yFromBase = lerp(log.yFromBase, nextYFromBase, 0.72);
+        log.cx = lerp(log.cx, nextCx, 0.78);
+        log.yFromBase = lerp(log.yFromBase, nextYFromBase, 0.78);
         log.vx = (dx / Math.max(1, cavityW)) * 18;
         log.vy = -dy * 14;
-        log.slope = clamp(log.slope + dx * 0.14, -5.2, 5.2);
-        log.vSlope = 0;
+        log.slope = clamp(Math.tan(this.grabLogAngle) * halfLen * 2, -5.4, 5.4);
+        log.vSlope = clamp(this.grabLogAngularVel * 4.5, -12, 12);
 
-        if (moveDist > 0.12) {
+        if (moveDist > 0.12 || Math.abs(this.grabLogAngularVel) > 0.08) {
           movedLog = true;
           this.careScore += 0.08;
           this.nudgeOverlappingLogs(log, dx, dy);
@@ -1161,17 +1574,123 @@ export class FireplaceSimulation {
           }
         }
       }
+    } else if (dragActive && this.poker.getTool() === 'poker' && this.grabbedLogId === null) {
+      // Scraping the wrought-iron poker across the firebox embers, grate, or hearth stone
+      const cavityLeft = this.sideWidth + 1;
+      const cavityRight = this.gridW - this.sideWidth - 2;
+      const inScrapeZone = gx >= cavityLeft && gx <= cavityRight && gy >= this.hearthY - 14 && gy <= this.hearthY + 2;
+      if (inScrapeZone && Math.hypot(dx, dy) > 0.28) {
+        scrapedFirebox = true;
+        if (this.fireLit && Math.random() < 0.35) {
+          this.embers.emitBurst(gx, Math.min(gy, this.hearthY - 1.2), 1, this.getEmberBounds());
+        }
+      }
     }
 
     this.poker.moveTo(normX, normY, movedLog || (dragActive && this.grabbedLogId !== null));
-    return { movedLog, movedDecor };
+    return { movedLog, movedDecor, movedVisitor: false, movedDrop: false, scrapedFirebox };
   }
 
   /**
-   * Ends pointer interaction: releases grabbed decor (persisting offsets), releases dragged log, or executes a poker stoke jab.
+   * Ends pointer interaction: resolves dragged drop, pins caught visitor, releases grabbed decor, releases dragged log, or executes a poker stoke jab.
    */
   public endPokerInteraction(normX: number, normY: number, wasDrag: boolean): PokerActionResult {
     this.unattendedSec = 0;
+
+    // 0. Release grabbed falling item -> stash into Xmas Stocking / Burlap Sack (4 per bag), hang Dubbi bag, or burn in fire!
+    if (this.drops.isDraggingDrop()) {
+      const decorBounds = {
+        gridW: this.gridW,
+        gridH: this.gridH,
+        sideWidth: this.sideWidth,
+        hearthY: this.hearthY,
+      };
+      const allBoxes = this.decorRenderer.getHitBoxes(
+        this.viewportW,
+        this.viewportH,
+        decorBounds,
+        this.decorState,
+        this.decorOffsets
+      );
+      const extraBagBoxes = this.decorRenderer.getExtraBagHitBoxes(
+        this.viewportW,
+        this.viewportH,
+        decorBounds,
+        this.extraBags
+      );
+      const sackBoxes = [
+        ...allBoxes.filter((b) => b.id === 'stocking_left' || b.id === 'stocking_right'),
+        ...extraBagBoxes,
+      ];
+      const res = this.drops.releaseGrabbed(
+        wasDrag,
+        sackBoxes,
+        this.fireLit,
+        (nx, ny) => {
+          const vx = clamp(Math.round(nx * this.gridW), 0, this.gridW - 1);
+          const vy = clamp(Math.round(ny * this.gridH), 0, this.gridH - 1);
+          const insideFirebox =
+            vx > this.sideWidth &&
+            vx < this.gridW - 1 - this.sideWidth &&
+            vy > 5 &&
+            vy < this.hearthY;
+          return { heat: this.heat[vy * this.gridW + vx] || 0, insideFirebox };
+        },
+        (kind) => (this.toolStock[kind] || 0) <= 0,
+        this.sackItemCount < this.maxBagCapacity,
+        this.extraBags < MAX_EXTRA_BAGS,
+        this.smileCount >= SMILES_TO_UNLOCK_EXTRA_BAGS
+      );
+      if (res.action !== 'none' && res.kind) {
+        if (res.action === 'burned') {
+          const bx = clamp(Math.round(normX * this.gridW), 2, this.gridW - 3);
+          const by = clamp(Math.round(normY * this.gridH), 3, this.hearthY - 2);
+          if (res.kind === 'coal') {
+            this.tossCoalFromBag(1);
+            this.embers.emitBurst(bx, by, 8, this.getEmberBounds(), [215, 58, 28]);
+          } else if (res.kind === 'coal_bundle_16') {
+            this.tossCoalFromBag(4);
+            this.embers.emitBurst(bx, by, 14, this.getEmberBounds(), [215, 58, 28]);
+          } else {
+            this.embers.emitBurst(bx, by, 14, this.getEmberBounds());
+            this.embers.emitPaperAsh(bx, by, 8, this.getEmberBounds());
+            this.flareBoost = clamp(this.flareBoost + 0.2, 0, 0.85);
+            if (res.kind === 'voodoo') {
+              this.embers.emitMagicSparkles(bx, by, 14, this.getEmberBounds(), [224, 110, 255]);
+              this.onVoodooGhost?.(res.pan);
+            }
+          }
+        }
+        this.onDropEvent?.({ type: res.action, kind: res.kind, pan: res.pan });
+      }
+      this.poker.release();
+      return {
+        insideFirebox: true,
+        hitWood: false,
+        crackedWood: false,
+        grabbedLog: false,
+        grabbedDecor: false,
+        grabbedVisitor: false,
+        grabbedDrop: true,
+      };
+    }
+
+    // 1. Release caught visitor -> pins them right onto the hearth at the grab origin!
+    const pinnedRes = this.visitors.releaseGrabbed();
+    if (pinnedRes) {
+      this.onPinnedVisitorsChange?.(pinnedRes.pinned);
+      this.onVisitorAudio?.('pin', pinnedRes.pan);
+      this.poker.release();
+      return {
+        insideFirebox: true,
+        hitWood: false,
+        crackedWood: false,
+        grabbedLog: false,
+        grabbedDecor: false,
+        grabbedVisitor: true,
+      };
+    }
+
     const grabbedId = this.grabbedLogId;
     const grabbedDecor = this.grabbedDecorId;
     this.grabbedLogId = null;
@@ -1188,12 +1707,20 @@ export class FireplaceSimulation {
         crackedWood: false,
         grabbedLog: false,
         grabbedDecor: grabbedDecor !== null,
+        grabbedVisitor: false,
       };
     }
 
     if (this.poker.getTool() !== 'poker') {
       this.poker.release();
-      return { insideFirebox: true, hitWood: false, crackedWood: false, grabbedLog: false, grabbedDecor: false };
+      return {
+        insideFirebox: true,
+        hitWood: false,
+        crackedWood: false,
+        grabbedLog: false,
+        grabbedDecor: false,
+        grabbedVisitor: false,
+      };
     }
 
     if (wasDrag && grabbedId !== null) {
@@ -1208,7 +1735,14 @@ export class FireplaceSimulation {
         }
       }
       this.poker.release();
-      return { insideFirebox: true, hitWood: true, crackedWood: false, grabbedLog: true, grabbedDecor: false };
+      return {
+        insideFirebox: true,
+        hitWood: true,
+        crackedWood: false,
+        grabbedLog: true,
+        grabbedDecor: false,
+        grabbedVisitor: false,
+      };
     }
 
     this.poker.triggerJab();
@@ -1251,11 +1785,19 @@ export class FireplaceSimulation {
     const cavityRight = this.gridW - this.sideWidth - 2;
 
     if (gx < cavityLeft || gx > cavityRight || gy > this.hearthY + 1) {
-      return { insideFirebox: false, hitWood: false, crackedWood: false, grabbedLog: false, grabbedDecor: false };
+      return {
+        insideFirebox: false,
+        hitWood: false,
+        crackedWood: false,
+        grabbedLog: false,
+        grabbedDecor: false,
+        grabbedVisitor: false,
+      };
     }
 
     // Localized flame surge around the iron poker tip
     const radius = 5;
+    this.proceduralFlames.injectImpulse(gx, gy, radius, 0.72);
     for (let dy = -radius; dy <= radius; dy++) {
       for (let dx = -radius; dx <= radius; dx++) {
         const x = Math.round(gx) + dx;
@@ -1327,7 +1869,14 @@ export class FireplaceSimulation {
     this.flareBoost = clamp(this.flareBoost + (hitWood ? 0.26 : 0.18), 0, 0.78);
     this.embers.emitBurst(gx, Math.min(gy, this.hearthY - 1.5), crackedWood ? 26 : hitWood ? 18 : 13, this.getEmberBounds());
 
-    return { insideFirebox: true, hitWood, crackedWood, grabbedLog: false, grabbedDecor: false };
+    return {
+      insideFirebox: true,
+      hitWood,
+      crackedWood,
+      grabbedLog: false,
+      grabbedDecor: false,
+      grabbedVisitor: false,
+    };
   }
 
   /**
@@ -1379,6 +1928,7 @@ export class FireplaceSimulation {
         resource: startRes,
         burnRate: clamp(parent.burnRate * 1.28, 0.65, 1.75) * (0.92 + Math.random() * 0.16),
         heatMult: parent.heatMult,
+        brightnessMult: parent.brightnessMult,
         sparkMult: parent.sparkMult,
         crackleMult: parent.crackleMult,
       };
@@ -1888,6 +2438,7 @@ export class FireplaceSimulation {
         // Localized flame surge on landing
         const gx = Math.round(fl.x);
         const gy = Math.round(fl.targetY);
+        this.proceduralFlames.injectImpulse(gx, gy, 6, 0.65);
         for (let dy = -4; dy <= 2; dy++) {
           for (let dx = -6; dx <= 6; dx++) {
             const x = gx + dx;
@@ -1928,6 +2479,9 @@ export class FireplaceSimulation {
         // Inject intense brief flame surge around burning paper
         const gx = Math.round(p.x);
         const gy = Math.round(p.y);
+        if (Math.random() < safeDt * 6) {
+          this.proceduralFlames.injectImpulse(gx, gy, 4, 0.52);
+        }
         for (let dy = -2; dy <= 1; dy++) {
           for (let dx = -3; dx <= 3; dx++) {
             const hx = gx + dx;
@@ -1981,9 +2535,51 @@ export class FireplaceSimulation {
     const pxGrid = clamp(Math.round(tipNorm.x * this.gridW), 0, this.gridW - 1);
     const pyGrid = clamp(Math.round(tipNorm.y * this.gridH), 0, this.gridH - 1);
     const tipLocalHeat = this.heat[pyGrid * this.gridW + pxGrid] || 0;
-    const { roastDelta, isHot } = this.poker.update(safeDt, tipLocalHeat);
+    const { roastDelta, isHot, burnedUp, perfectCooked } = this.poker.update(
+      safeDt,
+      tipLocalHeat,
+      this.activeHeatMult
+    );
 
     const activeTool = this.poker.getTool();
+    if (perfectCooked) {
+      const pan = clamp((tipNorm.x - 0.5) * 1.4, -0.8, 0.8);
+      this.careScore += 2.5;
+      this.drops.spawnSmileyFace(tipNorm.x, tipNorm.y);
+      this.embers.emitMagicSparkles(pxGrid, pyGrid, 10, emberBounds, [255, 224, 92]);
+      this.onPerfectCook?.(perfectCooked, pan);
+    }
+
+    if (burnedUp && isConsumableTool(activeTool)) {
+      const pan = clamp((tipNorm.x - 0.5) * 1.4, -0.8, 0.8);
+      this.embers.emitBurst(
+        pxGrid,
+        pyGrid,
+        16,
+        emberBounds,
+        activeTool === 'one_ring'
+          ? [255, 206, 56]
+          : activeTool === 'voodoo'
+          ? [224, 110, 255]
+          : undefined
+      );
+      this.embers.emitPaperAsh(pxGrid, pyGrid, 10, emberBounds);
+      this.flareBoost = clamp(this.flareBoost + 0.25, 0, 0.88);
+      if (activeTool === 'voodoo') {
+        this.drops.spawnVoodooGhost(tipNorm.x, tipNorm.y);
+        this.embers.emitMagicSparkles(pxGrid, pyGrid, 16, emberBounds, [224, 110, 255]);
+        this.onVoodooGhost?.(pan);
+      } else {
+        this.drops.addCallout(
+          activeTool === 'one_ring' ? 'ONE RING BURNED! ROAST GOBLIN' : 'BURNED! WAIT FOR DROP',
+          tipNorm.x,
+          Math.max(0.2, tipNorm.y - 0.06),
+          '#ff8060'
+        );
+      }
+      this.onToolBurned?.(activeTool, pan);
+    }
+
     if (activeTool !== 'poker' && isHot && roastDelta > 0) {
       this.careScore += roastDelta * 4.2;
       const pan = clamp((tipNorm.x - 0.5) * 1.4, -0.8, 0.8);
@@ -2003,8 +2599,10 @@ export class FireplaceSimulation {
           this.onStickFx?.('one_ring', pan);
         }
       } else if (activeTool !== 'monkey_hand') {
-        // Marshmallow, wiener, s'mores, rat sizzle over the flames!
-        if (Math.random() < safeDt * 4.5) {
+        // Marshmallow, wiener, s'mores, rat sizzle & burn over the flames!
+        if (this.poker.getRoastLevel() > 0.72 && Math.random() < safeDt * 4.2) {
+          this.onStickFx?.('burn', pan);
+        } else if (Math.random() < safeDt * 4.5) {
           this.onStickFx?.('sizzle', pan);
         }
         if (this.poker.getRoastLevel() > 0.96 && Math.random() < safeDt * 6.5) {
@@ -2014,7 +2612,76 @@ export class FireplaceSimulation {
     }
 
     // Monkey Hand decoration burning: any decoration held OR placed directly inside active flames chars & burns to zero!
-    if (this.fireLit && this.liveHeat > 0.22) {
+    // Step gravity-pivot pendulum physics for currently dragged & settling decorations!
+    const pivotKeys = Object.keys(this.decorPivots) as DecorItemId[];
+    for (const id of pivotKeys) {
+      const piv = this.decorPivots[id];
+      if (!piv) continue;
+
+      if (this.grabbedDecorId === id) {
+        const vx = ((piv.pivotNormX - piv.lastPivotNormX) * this.viewportW) / Math.max(0.004, safeDt);
+        const vy = ((piv.pivotNormY - piv.lastPivotNormY) * this.viewportH) / Math.max(0.004, safeDt);
+        const ax = clamp((vx - piv.velX) / Math.max(0.012, safeDt), -4000, 4000);
+        const ay = clamp((vy - piv.velY) / Math.max(0.012, safeDt), -4000, 4000);
+        piv.velX = vx * 0.72;
+        piv.velY = vy * 0.72;
+        piv.lastPivotNormX = piv.pivotNormX;
+        piv.lastPivotNormY = piv.pivotNormY;
+
+        // Vector from grab origin to decoration center-of-mass in pixels
+        const rx = -piv.localGrabNormX * this.viewportW;
+        const baseRy = -piv.localGrabNormY * this.viewportH;
+        const ry = Math.hypot(rx, baseRy) < 8 ? baseRy + 16 : baseRy;
+        const rSq = Math.max(260, rx * rx + ry * ry);
+
+        const cos = Math.cos(piv.angle);
+        const sin = Math.sin(piv.angle);
+        const worldRx = rx * cos - ry * sin;
+        const worldRy = rx * sin + ry * cos;
+
+        // Gravity pulls COM straight down (+Y) around grab origin + drag inertia whip
+        const gravAlpha = (1350 * worldRx) / rSq;
+        const dragAlpha = (ax * worldRy - ay * worldRx) / (rSq * 1.4);
+        piv.angularVel = (piv.angularVel + (gravAlpha + dragAlpha) * safeDt) * Math.exp(-3.4 * safeDt);
+        piv.angularVel = clamp(piv.angularVel, -14, 14);
+        piv.angle += piv.angularVel * safeDt;
+        while (piv.angle > Math.PI) piv.angle -= Math.PI * 2;
+        while (piv.angle < -Math.PI) piv.angle += Math.PI * 2;
+      } else {
+        // Gently spring back upright & damp cleanly once placed on the wall/mantel
+        const restoreAlpha = -24 * piv.angle;
+        piv.angularVel = (piv.angularVel + restoreAlpha * safeDt) * Math.exp(-6.5 * safeDt);
+        piv.angle += piv.angularVel * safeDt;
+        if (Math.abs(piv.angle) < 0.006 && Math.abs(piv.angularVel) < 0.02) {
+          delete this.decorPivots[id];
+        }
+      }
+    }
+
+    // Step continuous gravity-pivot swing when holding a log stationary off-center with Iron Poker
+    if (this.grabbedLogId !== null) {
+      const heldLog = this.stackedLogs.find((l) => l.id === this.grabbedLogId);
+      if (heldLog && Math.abs(this.grabLogHitT) > 0.08) {
+        const { cavityW, center, baseY } = this.getCavityMetrics();
+        const { effLength } = this.getEffectiveDimensions(heldLog);
+        const halfLen = clamp(cavityW * effLength * 0.5, 1.8, 16);
+        const lever = -this.grabLogHitT * halfLen;
+        const comDx = lever * Math.cos(this.grabLogAngle);
+        const gravAlpha = comDx * 1.6;
+        this.grabLogAngularVel = (this.grabLogAngularVel + gravAlpha * safeDt) * Math.exp(-3.8 * safeDt);
+        this.grabLogAngle = clamp(this.grabLogAngle + this.grabLogAngularVel * safeDt, -0.78, 0.78);
+        heldLog.slope = clamp(Math.tan(this.grabLogAngle) * halfLen * 2, -5.4, 5.4);
+        const desiredMidX = this.pointerGridX + lever * Math.cos(this.grabLogAngle);
+        const desiredMidY = this.pointerGridY + lever * Math.sin(this.grabLogAngle);
+        const halfMargin = effLength * 0.46;
+        heldLog.cx = lerp(heldLog.cx, clamp((desiredMidX - center) / cavityW, -0.45 + halfMargin, 0.45 - halfMargin), 0.25);
+        heldLog.yFromBase = lerp(heldLog.yFromBase, clamp(baseY - desiredMidY, 0.9, Math.max(10, this.hearthY - 12)), 0.25);
+        this.rebuildLogMask();
+      }
+    }
+
+    // Monkey Hand decoration burning logic: any moved/held decoration inside active flames burns toward 0!
+    if (this.fireLit && this.liveHeat > 0.20) {
       const boxes = this.decorRenderer.getHitBoxes(
         this.viewportW,
         this.viewportH,
@@ -2031,11 +2698,23 @@ export class FireplaceSimulation {
       for (const box of boxes) {
         const isBeingHeld = this.grabbedDecorId === box.id;
         const hasBeenMoved = Boolean(this.decorOffsets[box.id]);
-        // Only decorations touched/moved by the Monkey Hand can enter the fire and burn!
         if (!isBeingHeld && !hasBeenMoved) continue;
 
-        const dgx = clamp(Math.round(box.cx * this.gridW), 0, this.gridW - 1);
-        const dgy = clamp(Math.round(box.cy * this.gridH), 0, this.gridH - 1);
+        // Account for gravity-pivot swing so fire burns where the hanging body actually sits!
+        let sampleCx = box.cx;
+        let sampleCy = box.cy;
+        const piv = this.decorPivots[box.id];
+        if (piv && Math.abs(piv.angle) > 0.01) {
+          const rx = -piv.localGrabNormX * this.viewportW;
+          const ry = -piv.localGrabNormY * this.viewportH;
+          const cos = Math.cos(piv.angle);
+          const sin = Math.sin(piv.angle);
+          sampleCx = (piv.pivotNormX * this.viewportW + rx * cos - ry * sin) / Math.max(1, this.viewportW);
+          sampleCy = (piv.pivotNormY * this.viewportH + rx * sin + ry * cos) / Math.max(1, this.viewportH);
+        }
+
+        const dgx = clamp(Math.round(sampleCx * this.gridW), 0, this.gridW - 1);
+        const dgy = clamp(Math.round(sampleCy * this.gridH), 0, this.gridH - 1);
         const decorLocalHeat = this.heat[dgy * this.gridW + dgx] || 0;
         const inFireCavity =
           dgx > this.sideWidth &&
@@ -2052,16 +2731,16 @@ export class FireplaceSimulation {
             this.embers.emitBurst(dgx, dgy, 2, emberBounds);
             this.embers.emitPaperAsh(dgx, dgy - 1, 1, emberBounds);
           }
-          if (Math.random() < safeDt * 3.5) {
-            this.onStickFx?.('sizzle', clamp((box.cx - 0.5) * 1.4, -0.8, 0.8));
+          if (Math.random() < safeDt * 4.0) {
+            this.onStickFx?.('burn', clamp((sampleCx - 0.5) * 1.4, -0.8, 0.8));
           }
 
           if (nextBurn >= 1.0) {
-            // Burned to zero! Burst into sparks + ash and trigger 5x respawn penalty
             this.embers.emitBurst(dgx, dgy, 22, emberBounds);
             this.embers.emitPaperAsh(dgx, dgy, 14, emberBounds);
             this.flareBoost = clamp(this.flareBoost + 0.35, 0, 0.88);
             delete this.decorBurnProgress[box.id];
+            delete this.decorPivots[box.id];
             const nextOffsets = { ...this.decorOffsets };
             delete nextOffsets[box.id];
             this.decorOffsets = nextOffsets;
@@ -2072,7 +2751,6 @@ export class FireplaceSimulation {
             this.onDecorBurned?.(box.id);
           }
         } else if (this.decorBurnProgress[box.id]) {
-          // Cool down slightly if pulled back out of the flames before burning to zero
           this.decorBurnProgress[box.id] = Math.max(0, (this.decorBurnProgress[box.id] ?? 0) - safeDt * 0.08);
           if (this.decorBurnProgress[box.id] === 0) {
             delete this.decorBurnProgress[box.id];
@@ -2081,20 +2759,117 @@ export class FireplaceSimulation {
       }
     }
 
-    // Update Pixel Santa chimney cameo event!
-    const santaRes = this.santa.update(safeDt, this.fireLit && this.liveHeat > 0.24);
-    if (santaRes.eventTriggered === 'fart') {
-      const fgx = clamp(Math.round(santaRes.fartXNorm * this.gridW), emberBounds.cavityLeft + 2, emberBounds.cavityRight - 2);
-      const fgy = clamp(Math.round(santaRes.fartYNorm * this.gridH), 4, this.hearthY - 3);
-      // Green-yellow gas puff + comedic methane flame surge!
-      this.embers.emitBurst(fgx, fgy, 18, emberBounds, [182, 236, 72]);
-      this.flareBoost = clamp(this.flareBoost + 0.46, 0, 0.92);
-      this.onSantaEvent?.('fart', santaRes.pan);
-    } else if (santaRes.eventTriggered === 'laugh') {
-      const ngx = clamp(Math.round(santaRes.noseXNorm * this.gridW), emberBounds.cavityLeft + 2, emberBounds.cavityRight - 2);
-      const ngy = clamp(Math.round(santaRes.noseYNorm * this.gridH), 4, this.hearthY - 4);
-      this.embers.emitMagicSparkles(ngx, ngy, 10, emberBounds, [255, 232, 122]);
-      this.onSantaEvent?.('laugh', santaRes.pan);
+    // Update unified hourly Chimney Visitors (Dec 25 Santa, or Dubbi/Rolf/Oswald/Phatto/Crispy/Sizzle!)
+    const cellSize = Math.min(this.viewportW / Math.max(1, this.gridW), this.viewportH / Math.max(1, this.gridH));
+    const visitorFx = this.visitors.update(
+      safeDt,
+      this.fireLit,
+      this.liveHeat,
+      this.viewportW,
+      this.viewportH,
+      cellSize,
+      (nx, ny) => {
+        const vx = clamp(Math.round(nx * this.gridW), 0, this.gridW - 1);
+        const vy = clamp(Math.round(ny * this.gridH), 0, this.gridH - 1);
+        const insideFirebox =
+          vx > this.sideWidth &&
+          vx < this.gridW - 1 - this.sideWidth &&
+          vy > 5 &&
+          vy < this.hearthY;
+        return { heat: this.heat[vy * this.gridW + vx] || 0, insideFirebox };
+      }
+    );
+
+    if (visitorFx.flareBoost > 0) {
+      this.flareBoost = clamp(this.flareBoost + visitorFx.flareBoost, 0, 0.96);
+    }
+    for (const burst of visitorFx.sparkBursts) {
+      const bx = clamp(Math.round(burst.normX * this.gridW), 2, this.gridW - 3);
+      const by = clamp(Math.round(burst.normY * this.gridH), 3, this.hearthY - 2);
+      if (burst.color && burst.count <= 12) {
+        this.embers.emitMagicSparkles(bx, by, burst.count, emberBounds, burst.color);
+      } else {
+        this.embers.emitBurst(bx, by, burst.count, emberBounds, burst.color);
+      }
+    }
+    for (const ash of visitorFx.ashBursts) {
+      const ax = clamp(Math.round(ash.normX * this.gridW), 2, this.gridW - 3);
+      const ay = clamp(Math.round(ash.normY * this.gridH), 3, this.hearthY - 2);
+      this.embers.emitPaperAsh(ax, ay, ash.count, emberBounds);
+    }
+    for (const ev of visitorFx.audioEvents) {
+      this.onVisitorAudio?.(ev.type, ev.pan);
+    }
+    if (visitorFx.spawnedNowMs !== null) {
+      this.onVisitorSpawned?.(visitorFx.spawnedNowMs);
+    }
+    if (visitorFx.pinnedChanged !== null) {
+      this.onPinnedVisitorsChange?.(visitorFx.pinnedChanged);
+    }
+    if (visitorFx.santaDroppedCoal !== null) {
+      this.drops.spawnDrop(
+        visitorFx.santaDroppedCoal.kind,
+        visitorFx.santaDroppedCoal.xNorm,
+        visitorFx.santaDroppedCoal.yNorm
+      );
+    }
+    if (visitorFx.dubbiDroppedBag !== null) {
+      this.drops.spawnDrop('bag', visitorFx.dubbiDroppedBag.xNorm, visitorFx.dubbiDroppedBag.yNorm);
+    }
+    if (visitorFx.roamerDroppedFood !== null) {
+      const foodPick = SMILE_FOOD_IDS[Math.floor(Math.random() * SMILE_FOOD_IDS.length)];
+      this.drops.spawnDrop(foodPick, visitorFx.roamerDroppedFood.xNorm, visitorFx.roamerDroppedFood.yNorm);
+    }
+    if (visitorFx.burnedVisitorId !== null) {
+      const burnedId = visitorFx.burnedVisitorId;
+      this.onVisitorBurned?.(burnedId);
+
+      // Categorized drop hierarchy on roasting:
+      // - Rolf goblin: 1-in-10 chance to drop The ONE Ring (else 1/2 chance roastable food)
+      // - Dubbi house elf: drops bags / Xmas stockings!
+      // - Oswald, Phatto, Crispy, Sizzle: drop roastable food items!
+      if (burnedId === 'rolf') {
+        if (Math.random() < 0.1) {
+          this.drops.spawnDrop('one_ring', 0.5, 0.42);
+        } else if (Math.random() < 0.5) {
+          const foodPick = SMILE_FOOD_IDS[Math.floor(Math.random() * SMILE_FOOD_IDS.length)];
+          this.drops.spawnDrop(foodPick, 0.5, 0.4);
+        }
+      } else if (burnedId === 'dubbi' && Math.random() < 0.75) {
+        this.drops.spawnDrop('bag', 0.5, 0.4);
+      } else if (Math.random() < 0.7) {
+        const foodPick = SMILE_FOOD_IDS[Math.floor(Math.random() * SMILE_FOOD_IDS.length)];
+        this.drops.spawnDrop(foodPick, 0.5, 0.4);
+      }
+    }
+
+    // Update falling & hearth collectible items (1/2 periodic drop roll + gravity-pivot drag)
+    const dropFx = this.drops.update(
+      safeDt,
+      this.unlockedRegularConsumables,
+      this.depletedRegularConsumables,
+      this.viewportW,
+      this.viewportH
+    );
+    for (const landed of dropFx.landed) {
+      this.onDropEvent?.({ type: 'landed', kind: landed.kind, pan: landed.pan });
+    }
+    for (const burned of dropFx.burned) {
+      const bx = clamp(Math.round(burned.normX * this.gridW), 2, this.gridW - 3);
+      const by = clamp(Math.round(burned.normY * this.gridH), 3, this.hearthY - 2);
+      this.embers.emitBurst(bx, by, 14, emberBounds);
+      this.embers.emitPaperAsh(bx, by, 8, emberBounds);
+      this.flareBoost = clamp(this.flareBoost + 0.14, 0, 0.85);
+      if (burned.kind === 'voodoo') {
+        this.embers.emitMagicSparkles(bx, by, 14, emberBounds, [224, 110, 255]);
+        this.onVoodooGhost?.(burned.pan);
+      }
+      this.onDropEvent?.({ type: 'burned', kind: burned.kind, pan: burned.pan });
+    }
+    for (const burst of dropFx.sparkBursts) {
+      const bx = clamp(Math.round(burst.normX * this.gridW), 2, this.gridW - 3);
+      const by = clamp(Math.round(burst.normY * this.gridH), 3, this.hearthY - 2);
+      this.embers.emitMagicSparkles(bx, by, burst.count, emberBounds, burst.color ?? [255, 214, 72]);
     }
 
     this.computeLightMap();
@@ -2106,14 +2881,13 @@ export class FireplaceSimulation {
     const w = this.gridW;
     const cavityLeft = this.sideWidth + 1;
     const cavityRight = w - this.sideWidth - 2;
-    const cavityW = Math.max(10, cavityRight - cavityLeft + 1);
-    const center = (cavityLeft + cavityRight) * 0.5;
 
     // When the fireplace is turned OFF, rapidly cool all heat cells to 0
     if (!this.fireLit) {
       for (let i = 0; i < this.heat.length; i++) {
         this.heat[i] = Math.max(0, this.heat[i] - dt * 2.8);
       }
+      this.proceduralFlames.coolDown(dt);
       this.liveHeat = lerp(this.liveHeat, 0, clamp(dt * 4.5, 0, 1));
       return;
     }
@@ -2125,151 +2899,28 @@ export class FireplaceSimulation {
 
     // One Ring makes the fire burn noticeably hotter; wood profiles also shape flame intensity!
     const effectiveFuel = clamp(
-      (this.fuel * this.activeHeatMult) + this.flareBoost * 0.55 + ringPower * 0.36,
+      this.fuel * this.activeHeatMult + this.flareBoost * 0.55 + ringPower * 0.36,
       0.2,
       1.35
     );
 
-    // 1. Inject dynamic high-contrast thermal plumes along coals & stacked logs
-    for (let x = cavityLeft; x <= cavityRight; x++) {
-      const nx = (x - center) / (cavityW * 0.5);
-      const edgeFalloff = clamp(1 - Math.pow(Math.abs(nx), 2.4), 0.14, 1.0);
+    const avgHeat = this.proceduralFlames.step(this.heat, {
+      dt,
+      simTime: this.simTime,
+      effectiveFuel,
+      cavityLeft,
+      cavityRight,
+      hearthY: this.hearthY,
+      logMask: this.logMask,
+      ringPower,
+      ringGX,
+      ringGY,
+      technique: this.flameTechnique,
+      brightnessMult: this.activeBrightnessMult,
+      coalFraction: this.coalFraction,
+    });
 
-      let plumeEnergy = 0;
-      for (let p = 0; p < this.plumes.length; p++) {
-        const pl = this.plumes[p];
-        const wander = pl.baseOffset + Math.sin(this.simTime * pl.freq + pl.phase) * 0.13;
-        const dist = nx - wander;
-        const width = 0.17 + 0.05 * Math.sin(this.simTime * 1.8 + pl.phase);
-        const pulse = 0.65 + 0.45 * smoothNoise2D(this.simTime * 3.3 + pl.phase * 3, p * 4.7);
-        plumeEnergy += Math.exp(-(dist * dist) / (width * width)) * pl.weight * pulse;
-      }
-
-      const noiseJitter = fbm2D(x * 0.26, this.simTime * 3.8);
-      const baseHeat = clamp(
-        (0.42 + effectiveFuel * 0.62) * edgeFalloff * (0.48 + plumeEnergy * 0.56) * (0.76 + noiseJitter * 0.44),
-        0,
-        1.28
-      );
-
-      const yBase = this.hearthY - 1;
-      const idxBase = yBase * w + x;
-      this.heat[idxBase] = Math.max(this.heat[idxBase], baseHeat);
-
-      for (let y = Math.max(6, this.hearthY - 18); y < this.hearthY; y++) {
-        const idx = y * w + x;
-        const mask = this.logMask[idx];
-        if (mask === 9) {
-          // Active flaming thirds seam / burning third injects vigorous flame tongues directly upward
-          const flamePulse = 0.80 + 0.36 * smoothNoise2D(x * 0.42 + this.simTime * 3.1, y * 0.42);
-          const seamHeat = clamp((0.84 + effectiveFuel * 0.42) * flamePulse, 0, 1.24);
-          this.heat[idx] = Math.max(this.heat[idx], seamHeat);
-          if (y > 2) {
-            this.heat[(y - 1) * w + x] = Math.max(this.heat[(y - 1) * w + x], seamHeat * 0.96);
-          }
-        } else if (mask === 1 || mask === 6) {
-          const emberPulse = 0.72 + 0.36 * smoothNoise2D(x * 0.36 + this.simTime * 1.6, y * 0.36);
-          this.heat[idx] = Math.max(this.heat[idx], clamp((0.68 + effectiveFuel * 0.48) * emberPulse, 0, 1.2));
-        } else if (mask === 8) {
-          // Spent ash third emits no flame heat
-          continue;
-        } else if (mask !== 0) {
-          if (y > 2 && this.logMask[(y - 1) * w + x] === 0) {
-            const topHeat = baseHeat * (mask === 2 ? 0.94 : 1.02);
-            this.heat[(y - 1) * w + x] = Math.max(this.heat[(y - 1) * w + x], topHeat);
-          }
-        }
-      }
-    }
-
-    // 2. Advect heat upward with crisp horizontal definition & strong turbulent contrast
-    this.heatNext.fill(0);
-    let heatSum = 0;
-    let heatCount = 0;
-
-    const baseCooling = lerp(0.072, 0.025, clamp((effectiveFuel - 0.2) / 0.85, 0, 1));
-
-    for (let y = 0; y < this.hearthY; y++) {
-      const heightFrac = 1 - y / Math.max(1, this.hearthY);
-      const chimneyPull = heightFrac * 0.14;
-
-      for (let x = cavityLeft; x <= cavityRight; x++) {
-        const nx = (x - center) / (cavityW * 0.5);
-
-        const nSwirl = fbm2D(x * 0.15 + 3.1, y * 0.14 + this.simTime * 2.6) - 0.5;
-        const nGust = Math.sin(this.simTime * 1.85 + y * 0.21) * 0.19;
-        let swayX = nSwirl * 1.5 + nGust - nx * chimneyPull;
-        let rise = 0.92 + fbm2D(x * 0.21, y * 0.18 + this.simTime * 3.2) * 0.52;
-
-        // The ONE Ring draws all heat & flames powerfully inward toward itself!
-        let ringBoost = 0;
-        if (ringPower > 0.02) {
-          const toRingX = ringGX - x;
-          const toRingY = ringGY - y;
-          const distToRing = Math.hypot(toRingX, toRingY);
-          const pullFalloff = Math.exp(-(distToRing * distToRing) / 140);
-          // Positive velocity toward ring means sampling from further away opposite the ring
-          swayX += clamp(toRingX * 0.24, -2.4, 2.4) * ringPower * (0.35 + pullFalloff * 0.85);
-          rise += clamp(-toRingY * 0.16, -1.2, 1.8) * ringPower * (0.25 + pullFalloff * 0.75);
-          if (distToRing < 4.5) {
-            ringBoost = (1 - distToRing / 4.5) * 0.34 * ringPower;
-          }
-        }
-
-        const srcX = clamp(x - swayX, cavityLeft, cavityRight);
-        const srcY = clamp(y + rise, 0, this.hearthY - 1);
-
-        const x0 = Math.floor(srcX);
-        const y0 = Math.floor(srcY);
-        const x1 = Math.min(cavityRight, x0 + 1);
-        const y1 = Math.min(this.hearthY - 1, y0 + 1);
-        const fx = srcX - x0;
-        const fy = srcY - y0;
-
-        const h00 = this.heat[y0 * w + x0];
-        const h10 = this.heat[y0 * w + x1];
-        const h01 = this.heat[y1 * w + x0];
-        const h11 = this.heat[y1 * w + x1];
-
-        let advected =
-          h00 * (1 - fx) * (1 - fy) +
-          h10 * fx * (1 - fy) +
-          h01 * (1 - fx) * fy +
-          h11 * fx * fy;
-
-        const leftH = x > cavityLeft ? this.heat[y0 * w + (x - 1)] : 0;
-        const rightH = x < cavityRight ? this.heat[y0 * w + (x + 1)] : 0;
-        advected = advected * 0.94 + (leftH + rightH) * 0.03;
-
-        const wallMargin = Math.min(x - cavityLeft, cavityRight - x);
-        const wallCool = wallMargin < 2 ? (2 - wallMargin) * 0.042 : 0;
-
-        const patchCool = smoothNoise2D(x * 0.29 + 9.4, y * 0.27 + this.simTime * 4.4);
-        const cooling =
-          baseCooling *
-            (0.45 + patchCool * 1.35) *
-            (0.72 + heightFrac * 0.98) +
-          wallCool;
-
-        const nextVal =
-          y === this.hearthY - 1
-            ? Math.max(advected, this.heat[y * w + x] * 0.92)
-            : clamp(advected - cooling + ringBoost, 0, 1.32);
-        this.heatNext[y * w + x] = nextVal;
-
-        if (y > 4 && y < this.hearthY - 4) {
-          heatSum += Math.min(1, nextVal);
-          heatCount++;
-        }
-      }
-    }
-
-    const tmp = this.heat;
-    this.heat = this.heatNext;
-    this.heatNext = tmp;
-
-    const avgHeat = heatCount > 0 ? clamp((heatSum / heatCount) * 2.4, 0.15, 1.0) : this.fuel;
-    this.liveHeat = lerp(this.liveHeat, avgHeat, 0.12);
+    this.liveHeat = lerp(this.liveHeat, avgHeat, 0.14);
   }
 
   private computeLightMap(): void {
@@ -2277,6 +2928,8 @@ export class FireplaceSimulation {
     const h = this.gridH;
     const radX = 7;
     const radY = 6;
+    // Coal releases intense radiant heat while emitting far less visible room light!
+    const roomLightScale = clamp(lerp(1.0, this.activeBrightnessMult * 1.15, this.coalFraction), 0.36, 1.15);
 
     for (let y = 0; y < h; y++) {
       const rowOff = y * w;
@@ -2303,7 +2956,7 @@ export class FireplaceSimulation {
           sum += this.lightTemp[sy * w + x];
           cnt++;
         }
-        this.lightMap[y * w + x] = clamp((sum / cnt) * 1.85, 0, 1);
+        this.lightMap[y * w + x] = clamp((sum / cnt) * 1.85 * roomLightScale, 0, 1);
       }
     }
   }
@@ -2520,12 +3173,13 @@ export class FireplaceSimulation {
               bData[pIdx + 2] = clamp(fb * (isClassic ? 0.32 : 0.76), 0, 255);
               bData[pIdx + 3] = 255;
             } else if (logMat === 10) {
-              // Glossy jet-black anthracite Xmas coal chunk with sharp specular mineral glints
-              const glint = hash2(x * 19, y * 23) > 0.78 ? 1.8 : 1.0;
-              const coalRim = clamp(light * 0.42 + cellHeat * 0.25, 0, 0.7);
-              r = (18 * glint + coalRim * 46) * tex;
-              g = (17 * glint + coalRim * 22) * tex;
-              b = (22 * glint + coalRim * 14) * tex;
+              // Faceted jet-black anthracite coal chunk glowing with deep cherry-crimson internal heat (dim, very hot)
+              const glint = hash2(x * 19, y * 23) > 0.8 ? 1.55 : 1.0;
+              const coalRim = clamp(light * 0.28 + cellHeat * 0.22, 0, 0.55);
+              const cherryVein = this.fireLit && emberNoise > 0.62 ? (emberNoise - 0.62) * 2.2 : 0;
+              r = (16 * glint + coalRim * 36 + cherryVein * 145) * tex;
+              g = (14 * glint + coalRim * 12 + cherryVein * 28) * tex;
+              b = (19 * glint + coalRim * 9 + cherryVein * 10) * tex;
             }
 
             if (!this.fireLit && (logMat === 1 || logMat === 6 || logMat === 9)) {
@@ -2716,23 +3370,33 @@ export class FireplaceSimulation {
     ctx.drawImage(this.pixelCanvas, 0, 0, displayW, displayH);
     ctx.restore();
 
-    // Pass 2: Minimal, tight core radiance
+    // Pass 2: Minimal, tight core radiance (dimmed cleanly for slow, high-heat coal beds!)
     ctx.save();
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'medium';
     ctx.globalCompositeOperation = 'screen';
     const blurPx = Math.max(4, Math.round(Math.min(displayW, displayH) * 0.01));
     ctx.filter = `blur(${blurPx}px)`;
-    ctx.globalAlpha = clamp(0.08 + this.liveHeat * 0.08, 0.07, 0.16);
+    const coalBloomScale = lerp(1.0, 0.36, this.coalFraction);
+    ctx.globalAlpha = clamp((0.08 + this.liveHeat * 0.08) * coalBloomScale, 0.03, 0.16);
     ctx.drawImage(this.bloomCanvas, 0, 0, displayW, displayH);
     ctx.restore();
 
     const cellSize = Math.min(displayW / this.gridW, displayH / this.gridH);
 
-    // Pass 3: Pixel Santa chimney cameo inside the firebox!
-    this.santa.render(ctx, displayW, displayH, cellSize, ringPower);
+    // Pass 3: Unlockable seasonal & fun pixel hearth decorations (with gravity-pivot from grab origin & burn FX)
+    const decorPivotTransforms: Partial<Record<DecorItemId, DecorPivotTransform>> = {};
+    for (const id of Object.keys(this.decorPivots) as DecorItemId[]) {
+      const piv = this.decorPivots[id];
+      if (piv) {
+        decorPivotTransforms[id] = {
+          pivotX: piv.pivotNormX * displayW,
+          pivotY: piv.pivotNormY * displayH,
+          angle: piv.angle,
+        };
+      }
+    }
 
-    // Pass 4: Unlockable seasonal & fun pixel hearth decorations (with Monkey Hand offsets & burn FX)
     this.decorRenderer.render(
       ctx,
       displayW,
@@ -2749,8 +3413,18 @@ export class FireplaceSimulation {
       this.grabbedDecorId,
       this.simTime,
       this.liveHeat,
-      ringPower
+      ringPower,
+      decorPivotTransforms,
+      this.sackItemCount,
+      this.drops.isDraggingDrop(),
+      this.extraBags
     );
+
+    // Pass 4: Chimney Visitors (Dec 25 Santa, or Dubbi/Rolf/Oswald/Phatto/Crispy/Sizzle — roaming, grabbed, or pinned!)
+    this.visitors.render(ctx, displayW, displayH, cellSize, ringPower);
+
+    // Pass 4.5: Falling & Hearth-Collectible Items (click to collect or drag into Xmas Stocking / Burlap Sack!)
+    this.drops.render(ctx, displayW, displayH, cellSize);
 
     // Pass 5: Rising glowing embers, micro-sparks, magic sparkles & burnt paper ash
     this.embers.render(ctx, displayW, displayH, this.getEmberBounds(), this.magicTheme);

@@ -7,19 +7,23 @@
  *   touches the side of his nose with a twinkling glint, and ascends back up!
  */
 
-import { isChristmasDay } from './progression';
+import { isStockingSeason } from './progression';
 
 export type SantaEventType = 'fart' | 'laugh';
+export type SantaCoalDropKind = 'coal' | 'coal_bundle_16';
 
 type SantaPhase = 'idle' | 'descending' | 'singed_fart' | 'fleeing' | 'laugh_nose' | 'ascending';
 
 export interface SantaUpdateResult {
   eventTriggered: SantaEventType | null;
+  coalDropped: SantaCoalDropKind | null;
   pan: number;
   fartXNorm: number;
   fartYNorm: number;
   noseXNorm: number;
   noseYNorm: number;
+  coalXNorm: number;
+  coalYNorm: number;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -33,29 +37,36 @@ export class SantaChimneyEvent {
   private yNorm = -0.22; // vertical center of Santa in normalized viewport coordinates
   private xNorm = 0.50;
   private eventFiredThisVisit = false;
+  private coalDroppedThisVisit = false;
   private animTime = 0;
   private lastFireOn = true;
 
   constructor() {
-    // First visit arrives fairly soon (~22-32s, even sooner on Christmas!) so players catch it naturally
-    this.cooldownSec = isChristmasDay() ? 14 : 22 + Math.random() * 10;
+    this.cooldownSec = 999999; // Driven by unified hourly ChimneyVisitorManager during holiday season (Nov 12 – Jan 23)
   }
 
-  /**
-   * Gently nudges cooldown shorter when user toggles the fire on/off so both Santa behaviors
-   * are rewarding and easy to discover.
-   */
+  public triggerNow(): boolean {
+    if (!isStockingSeason() || this.phase !== 'idle') return false;
+    this.phase = 'descending';
+    this.phaseTime = 0;
+    this.yNorm = -0.18;
+    this.xNorm = 0.48 + (Math.random() - 0.5) * 0.08;
+    this.eventFiredThisVisit = false;
+    this.coalDroppedThisVisit = false;
+    return true;
+  }
+
   public notifyFireToggled(isOn: boolean): void {
-    if (this.lastFireOn !== isOn) {
-      this.lastFireOn = isOn;
-      if (this.phase === 'idle' && this.cooldownSec > 10) {
-        this.cooldownSec = 6 + Math.random() * 4;
-      }
-    }
+    this.lastFireOn = isOn;
   }
 
   public isActive(): boolean {
     return this.phase !== 'idle';
+  }
+
+  private rollCoalDrop(): SantaCoalDropKind {
+    // 1 in 5 (20%) Santa visits drop a full bag of 16 coal!
+    return Math.random() < 0.2 ? 'coal_bundle_16' : 'coal';
   }
 
   public update(dt: number, fireIsOn: boolean): SantaUpdateResult {
@@ -64,22 +75,25 @@ export class SantaChimneyEvent {
 
     const result: SantaUpdateResult = {
       eventTriggered: null,
+      coalDropped: null,
       pan: clamp((this.xNorm - 0.5) * 1.4, -0.5, 0.5),
       fartXNorm: this.xNorm,
       fartYNorm: this.yNorm + 0.09,
       noseXNorm: this.xNorm,
       noseYNorm: this.yNorm - 0.05,
+      coalXNorm: this.xNorm,
+      coalYNorm: clamp(this.yNorm + 0.08, 0.14, 0.64),
     };
 
-    if (this.phase === 'idle') {
-      this.cooldownSec -= safeDt;
-      if (this.cooldownSec <= 0) {
-        this.phase = 'descending';
-        this.phaseTime = 0;
-        this.yNorm = -0.18;
-        this.xNorm = 0.48 + (Math.random() - 0.5) * 0.08;
-        this.eventFiredThisVisit = false;
+    // Santa ONLY appears during the holiday stocking season (Nov 12 – Jan 23)!
+    if (!isStockingSeason()) {
+      if (this.phase !== 'idle') {
+        this.resetToIdle();
       }
+      return result;
+    }
+
+    if (this.phase === 'idle') {
       return result;
     }
 
@@ -104,12 +118,18 @@ export class SantaChimneyEvent {
     }
 
     if (this.phase === 'singed_fart') {
-      // Singed jump wiggle + comical fart!
+      // Singed jump wiggle + comical fart + coal tumbles out of his sack!
       if (!this.eventFiredThisVisit && this.phaseTime >= 0.24) {
         this.eventFiredThisVisit = true;
         result.eventTriggered = 'fart';
         result.fartXNorm = this.xNorm;
         result.fartYNorm = this.yNorm + 0.08;
+      }
+      if (!this.coalDroppedThisVisit && this.phaseTime >= 0.42) {
+        this.coalDroppedThisVisit = true;
+        result.coalDropped = this.rollCoalDrop();
+        result.coalXNorm = clamp(this.xNorm + (Math.random() - 0.5) * 0.14, 0.22, 0.78);
+        result.coalYNorm = clamp(this.yNorm + 0.06, 0.18, 0.62);
       }
       if (this.phaseTime >= 1.35) {
         this.phase = 'fleeing';
@@ -142,6 +162,12 @@ export class SantaChimneyEvent {
         result.noseXNorm = this.xNorm;
         result.noseYNorm = this.yNorm - 0.05;
       }
+      if (!this.coalDroppedThisVisit && this.phaseTime >= 1.05) {
+        this.coalDroppedThisVisit = true;
+        result.coalDropped = this.rollCoalDrop();
+        result.coalXNorm = clamp(this.xNorm + (Math.random() - 0.5) * 0.14, 0.22, 0.78);
+        result.coalYNorm = clamp(this.yNorm + 0.04, 0.18, 0.64);
+      }
 
       // First ~1.5s: jolly belly laugh; next ~1.7s: raises gloved hand to touch his nose & wink!
       if (this.phaseTime >= 3.3) {
@@ -167,9 +193,7 @@ export class SantaChimneyEvent {
     this.phase = 'idle';
     this.phaseTime = 0;
     this.yNorm = -0.24;
-    this.cooldownSec = isChristmasDay()
-      ? 26 + Math.random() * 18
-      : 48 + Math.random() * 34;
+    this.cooldownSec = 999999;
   }
 
   public render(

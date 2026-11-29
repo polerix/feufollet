@@ -4,6 +4,8 @@
  * stereo-panned randomized wood crackles & sap pops, and woody log-drop FX.
  */
 
+import { StickToolKind } from './progression';
+
 export class FireplaceAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -23,6 +25,8 @@ export class FireplaceAudioEngine {
   private flutterTimer: number | null = null;
   private logThemeTimer: number | null = null;
   private lastDragSoundTs = 0;
+  private lastScrapeSoundTs = 0;
+  private lastBurnSoundTs = 0;
   private lastSizzleTs = 0;
   private lastMagicFxTs = 0;
 
@@ -571,15 +575,495 @@ export class FireplaceAudioEngine {
    * Throttled soft coal/ember rustle while dragging a log or log part with the fire poker.
    */
   public playDragRustle(pan = 0): void {
+    this.playDrag(pan, 'wood');
+  }
+
+  /**
+   * Simple crisp poke sound (iron jab + optional hollow woody thump & ember snap).
+   */
+  public playPoke(pan = 0, hitWood = false): void {
+    this.playStoke(pan, hitWood);
+  }
+
+  /**
+   * Gritty wrought-iron scrape across hearth stone, grate, or ash bed.
+   */
+  public playScrape(pan = 0): void {
+    if (!this.enabled || !this.ctx || !this.compressor || !this.whiteNoiseBuffer || this.ctx.state !== 'running') return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastScrapeSoundTs < 135) return;
+    this.lastScrapeSoundTs = nowMs;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const dur = 0.085 + Math.random() * 0.045;
+
+    // 1. Gritty ash/stone friction noise sweep
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    const startFreq = 1350 + Math.random() * 650;
+    bp.frequency.setValueAtTime(startFreq, now);
+    bp.frequency.linearRampToValueAtTime(startFreq * 0.62, now + dur);
+    bp.Q.value = 3.2;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.095, now + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    src.connect(bp);
+    bp.connect(g);
+
+    // 2. Subtle metallic iron grate overtone
+    const metal = ctx.createOscillator();
+    metal.type = 'triangle';
+    const mFreq = 760 + Math.random() * 240;
+    metal.frequency.setValueAtTime(mFreq, now);
+    metal.frequency.linearRampToValueAtTime(mFreq * 0.88, now + dur);
+    const mg = ctx.createGain();
+    mg.gain.setValueAtTime(0.0001, now);
+    mg.gain.linearRampToValueAtTime(0.022, now + 0.008);
+    mg.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    metal.connect(mg);
+
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.85, Math.min(0.85, pan));
+      g.connect(p);
+      mg.connect(p);
+      p.connect(this.compressor);
+    } else {
+      g.connect(this.compressor);
+      mg.connect(this.compressor);
+    }
+
+    src.start(now, Math.random() * 2, dur + 0.02);
+    metal.start(now);
+    metal.stop(now + dur + 0.01);
+  }
+
+  /**
+   * Simple flame-burn / scorch sear sound when scorching food, decor, or visitors in the fire.
+   */
+  public playBurn(pan = 0, intensity = 0.75): void {
+    if (!this.enabled || !this.ctx || !this.compressor || !this.whiteNoiseBuffer || this.ctx.state !== 'running') return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastBurnSoundTs < 210) return;
+    this.lastBurnSoundTs = nowMs;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const dur = 0.14 + Math.random() * 0.09;
+    const level = Math.max(0.25, Math.min(1.2, intensity));
+
+    // Scorching flame-lick bandpass sear
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2400 + Math.random() * 1400, now);
+    bp.frequency.exponentialRampToValueAtTime(950, now + dur);
+    bp.Q.value = 1.6;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.11 * level, now + 0.018);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    src.connect(bp);
+    bp.connect(g);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.85, Math.min(0.85, pan));
+      g.connect(p);
+      p.connect(this.compressor);
+    } else {
+      g.connect(this.compressor);
+    }
+    src.start(now, Math.random() * 2, dur + 0.02);
+
+    // Quick char crackle right inside the sear
+    this.triggerCrackleSnap(0.015, pan, 0.34 * level, true);
+  }
+
+  /**
+   * Tactile throttled drag sound tailored to wood logs, hearth decorations, or caught visitors.
+   */
+  public playDrag(pan = 0, kind: 'wood' | 'decor' | 'visitor' = 'wood'): void {
     if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
     const nowMs = performance.now();
-    if (nowMs - this.lastDragSoundTs < 110) return;
+    if (nowMs - this.lastDragSoundTs < 115) return;
     this.lastDragSoundTs = nowMs;
 
-    this.triggerCrackleSnap(0, pan, 0.22 + Math.random() * 0.2, false);
-    if (Math.random() < 0.45) {
-      this.triggerEmberHiss(pan);
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    if (kind === 'wood') {
+      this.triggerCrackleSnap(0, pan, 0.24 + Math.random() * 0.2, false);
+      if (this.pinkNoiseBuffer) {
+        const src = ctx.createBufferSource();
+        src.buffer = this.pinkNoiseBuffer;
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 620 + Math.random() * 260;
+        bp.Q.value = 1.4;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(0.095, now + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
+        src.connect(bp);
+        bp.connect(g);
+        if (typeof ctx.createStereoPanner === 'function') {
+          const p = ctx.createStereoPanner();
+          p.pan.value = Math.max(-0.85, Math.min(0.85, pan));
+          g.connect(p);
+          p.connect(this.compressor);
+        } else {
+          g.connect(this.compressor);
+        }
+        src.start(now, Math.random() * 3, 0.1);
+      }
+      if (Math.random() < 0.4) {
+        this.triggerEmberHiss(pan);
+      }
+      return;
     }
+
+    if (kind === 'decor') {
+      // Soft cloth/stone sliding brush for Monkey Hand moving decorations
+      if (this.pinkNoiseBuffer) {
+        const src = ctx.createBufferSource();
+        src.buffer = this.pinkNoiseBuffer;
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(980 + Math.random() * 350, now);
+        bp.frequency.linearRampToValueAtTime(520, now + 0.075);
+        bp.Q.value = 1.8;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(0.08, now + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
+        src.connect(bp);
+        bp.connect(g);
+        if (typeof ctx.createStereoPanner === 'function') {
+          const p = ctx.createStereoPanner();
+          p.pan.value = Math.max(-0.85, Math.min(0.85, pan));
+          g.connect(p);
+          p.connect(this.compressor);
+        } else {
+          g.connect(this.compressor);
+        }
+        src.start(now, Math.random() * 3, 0.09);
+      }
+      return;
+    }
+
+    // Wriggling tiny rustle + chirp when dragging a caught chimney visitor
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    const f = 540 + Math.random() * 260;
+    osc.frequency.setValueAtTime(f, now);
+    osc.frequency.exponentialRampToValueAtTime(f * 0.72, now + 0.045);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.032, now + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
+    osc.connect(g);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.85, Math.min(0.85, pan));
+      g.connect(p);
+      p.connect(this.compressor);
+    } else {
+      g.connect(this.compressor);
+    }
+    osc.start(now);
+    osc.stop(now + 0.06);
+  }
+
+  /**
+   * Simple woody/skewer "stick" sound: jabbing a stick in, pinning to the hearth, or placing decor.
+   */
+  public playStick(pan = 0, kind: 'jab' | 'pin' | 'place' = 'jab'): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+
+    if (kind === 'pin') {
+      // Sharp iron-nail pin thwack into brick/hearth
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(680, now);
+      osc.frequency.exponentialRampToValueAtTime(160, now + 0.065);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.11, now + 0.003);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
+    } else if (kind === 'place') {
+      // Soft wooden/ceramic settle tap when sticking decor onto wall
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(320, now);
+      osc.frequency.exponentialRampToValueAtTime(135, now + 0.055);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.095, now + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+    } else {
+      // Crisp wooden roasting-stick poke/skewer tap
+      osc.type = 'triangle';
+      const base = 460 + Math.random() * 110;
+      osc.frequency.setValueAtTime(base, now);
+      osc.frequency.exponentialRampToValueAtTime(base * 0.42, now + 0.042);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.08, now + 0.003);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
+    }
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = kind === 'pin' ? 2200 : 1400;
+
+    osc.connect(lp);
+    lp.connect(g);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.85, Math.min(0.85, pan));
+      g.connect(p);
+      p.connect(this.compressor);
+    } else {
+      g.connect(this.compressor);
+    }
+    osc.start(now);
+    osc.stop(now + 0.09);
+  }
+
+  /**
+   * Simple signature sound when equipping any tool from the side Tool Rack or Tool Rack menu.
+   */
+  public playToolEquip(tool: StickToolKind): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    if (tool === 'poker') {
+      // Metallic wrought-iron poker clink (poke/scrape tool)
+      const freqs = [620, 1290];
+      freqs.forEach((f, idx) => {
+        const osc = ctx.createOscillator();
+        osc.type = idx === 0 ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(f, now);
+        osc.frequency.exponentialRampToValueAtTime(f * 0.92, now + 0.11);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(idx === 0 ? 0.075 : 0.04, now + 0.003);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+        osc.connect(g);
+        g.connect(this.compressor!);
+        osc.start(now);
+        osc.stop(now + 0.13);
+      });
+      return;
+    }
+
+    if (tool === 'pointy_stick') {
+      // Crisp sharpened wooden stick tap (pickup/skewer tool)
+      this.playStick(0.55, 'jab');
+      return;
+    }
+
+    if (tool === 'monkey_hand') {
+      // Dry grabbing paw rustle + stick tap (drag/burn tool)
+      this.lastDragSoundTs = 0;
+      this.playDrag(0.55, 'decor');
+      this.playStick(0.55, 'place');
+      return;
+    }
+
+    if (tool === 'one_ring') {
+      // Golden ring shimmer + subtle ember burn puff
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, now);
+      osc.frequency.linearRampToValueAtTime(892, now + 0.22);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.055, now + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.26);
+      osc.connect(g);
+      g.connect(this.compressor);
+      osc.start(now);
+      osc.stop(now + 0.28);
+      this.triggerEmberHiss(0.45);
+      return;
+    }
+
+    if (tool === 'voodoo') {
+      // Stick click + tiny mystical pin twang
+      this.playStick(0.5, 'jab');
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(390, now + 0.03);
+      osc.frequency.linearRampToValueAtTime(510, now + 0.11);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now + 0.03);
+      g.gain.linearRampToValueAtTime(0.045, now + 0.045);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+      osc.connect(g);
+      g.connect(this.compressor);
+      osc.start(now + 0.03);
+      osc.stop(now + 0.16);
+      return;
+    }
+
+    // Marshmallow, Wiener, S'mores, Rat on a stick: crisp wooden stick tap + soft roast hiss
+    this.playStick(0.5, 'jab');
+    this.triggerEmberHiss(0.45);
+  }
+
+  /**
+   * Metallic wrought-iron slide & basket clatter when rolling the Tool Rack open or closed.
+   */
+  public playRackSlide(opening: boolean): void {
+    if (!this.enabled || !this.ctx || !this.compressor || !this.whiteNoiseBuffer || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // 1. Metallic rail glide noise
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(opening ? 900 : 1650, now);
+    bp.frequency.exponentialRampToValueAtTime(opening ? 1800 : 820, now + 0.14);
+    bp.Q.value = 3.8;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.085, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.compressor);
+    src.start(now, Math.random() * 2, 0.18);
+
+    // 2. Iron latch clink at end of travel
+    const clink = ctx.createOscillator();
+    clink.type = 'triangle';
+    const f = opening ? 820 : 540;
+    clink.frequency.setValueAtTime(f, now + 0.08);
+    clink.frequency.exponentialRampToValueAtTime(f * 0.72, now + 0.17);
+    const cg = ctx.createGain();
+    cg.gain.setValueAtTime(0.0001, now + 0.08);
+    cg.gain.linearRampToValueAtTime(0.07, now + 0.085);
+    cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+    clink.connect(cg);
+    cg.connect(this.compressor);
+    clink.start(now + 0.08);
+    clink.stop(now + 0.19);
+  }
+
+  /**
+   * Gentle bounce thud (or golden chime for The ONE Ring) when a falling item lands on the hearth.
+   */
+  public playDropLand(pan = 0, isOneRing = false): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    if (isOneRing) {
+      const notes = [659.25, 987.77, 1318.5, 1975.53];
+      notes.forEach((f, idx) => {
+        const t0 = now + idx * 0.06;
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, t0);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.linearRampToValueAtTime(0.075, t0 + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.36);
+        osc.connect(g);
+        if (typeof ctx.createStereoPanner === 'function') {
+          const p = ctx.createStereoPanner();
+          p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+          g.connect(p);
+          p.connect(this.compressor!);
+        } else {
+          g.connect(this.compressor!);
+        }
+        osc.start(t0);
+        osc.stop(t0 + 0.38);
+      });
+      return;
+    }
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(280, now);
+    osc.frequency.exponentialRampToValueAtTime(115, now + 0.07);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.095, now + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
+    osc.connect(g);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+      g.connect(p);
+      p.connect(this.compressor);
+    } else {
+      g.connect(this.compressor);
+    }
+    osc.start(now);
+    osc.stop(now + 0.095);
+  }
+
+  /**
+   * Soft burlap/stocking cloth rustle + cozy tuck pop when storing or pulling an item from a sack/stocking.
+   */
+  public playSackStash(pan = 0): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    if (this.pinkNoiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.pinkNoiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1150, now);
+      bp.frequency.exponentialRampToValueAtTime(480, now + 0.11);
+      bp.Q.value = 1.4;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.11, now + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.compressor);
+      src.start(now, Math.random() * 2, 0.14);
+    }
+
+    const pop = ctx.createOscillator();
+    pop.type = 'triangle';
+    pop.frequency.setValueAtTime(340, now + 0.03);
+    pop.frequency.exponentialRampToValueAtTime(640, now + 0.095);
+    const pg = ctx.createGain();
+    pg.gain.setValueAtTime(0.0001, now + 0.03);
+    pg.gain.linearRampToValueAtTime(0.07, now + 0.042);
+    pg.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+    pop.connect(pg);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+      pg.connect(p);
+      p.connect(this.compressor);
+    } else {
+      pg.connect(this.compressor);
+    }
+    pop.start(now + 0.03);
+    pop.stop(now + 0.12);
   }
 
   /**
@@ -1061,6 +1545,274 @@ export class FireplaceAudioEngine {
     bp.connect(g);
     g.connect(this.compressor);
     src.start(now, Math.random() * 2, 0.7);
+  }
+
+  /**
+   * Mischievous 8-bit chimney rustle + chirp when an ordinary-day visitor drops in.
+   */
+  public playVisitorArrival(pan = 0): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const notes = [330, 440, 392, 523.25];
+    notes.forEach((f, idx) => {
+      const t0 = now + idx * 0.055;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, t0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.065, t0 + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.08);
+      osc.connect(g);
+      if (typeof ctx.createStereoPanner === 'function') {
+        const p = ctx.createStereoPanner();
+        p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+        g.connect(p);
+        p.connect(this.compressor!);
+      } else {
+        g.connect(this.compressor!);
+      }
+      osc.start(t0);
+      osc.stop(t0 + 0.09);
+    });
+  }
+
+  /**
+   * Playful retro "nope!" boing when poking a visitor with the wrong stick.
+   */
+  public playVisitorDodge(pan = 0): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(460, now + 0.075);
+    osc.frequency.exponentialRampToValueAtTime(190, now + 0.16);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 1600;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.055, now + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
+    osc.connect(lp);
+    lp.connect(g);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+      g.connect(p);
+      p.connect(this.compressor);
+    } else {
+      g.connect(this.compressor);
+    }
+    osc.start(now);
+    osc.stop(now + 0.19);
+  }
+
+  /**
+   * Snappy retro catch / iron-pin thwack when snagging or pinning a visitor to the hearth.
+   */
+  public playVisitorCatch(pan = 0): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(480, now);
+    osc.frequency.exponentialRampToValueAtTime(880, now + 0.08);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.075, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+    osc.connect(g);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+      g.connect(p);
+      p.connect(this.compressor);
+    } else {
+      g.connect(this.compressor);
+    }
+    osc.start(now);
+    osc.stop(now + 0.13);
+  }
+
+  /**
+   * Punchy 8-bit explosive boom + fiery blast when Sizzle the exploding cockroach detonates!
+   */
+  public playCockroachExplode(pan = 0): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // 1. Sub-bass 8-bit drop boom
+    const boom = ctx.createOscillator();
+    boom.type = 'sawtooth';
+    boom.frequency.setValueAtTime(195, now);
+    boom.frequency.exponentialRampToValueAtTime(34, now + 0.42);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(920, now);
+    lp.frequency.exponentialRampToValueAtTime(140, now + 0.45);
+    const bg = ctx.createGain();
+    bg.gain.setValueAtTime(0.0001, now);
+    bg.gain.linearRampToValueAtTime(0.36, now + 0.01);
+    bg.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
+    boom.connect(lp);
+    lp.connect(bg);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+      bg.connect(p);
+      p.connect(this.compressor);
+    } else {
+      bg.connect(this.compressor);
+    }
+    boom.start(now);
+    boom.stop(now + 0.5);
+
+    // 2. Fiery noise blast
+    if (this.whiteNoiseBuffer) {
+      const blast = ctx.createBufferSource();
+      blast.buffer = this.whiteNoiseBuffer;
+      const nlp = ctx.createBiquadFilter();
+      nlp.type = 'lowpass';
+      nlp.frequency.setValueAtTime(2800, now);
+      nlp.frequency.exponentialRampToValueAtTime(260, now + 0.55);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.32, now + 0.012);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.58);
+      blast.connect(nlp);
+      nlp.connect(ng);
+      ng.connect(this.compressor);
+      blast.start(now, Math.random() * 2, 0.6);
+    }
+
+    // 3. Cascading ember crackles
+    for (let i = 0; i < 6; i++) {
+      this.triggerCrackleSnap(0.05 + i * 0.045, pan + (Math.random() - 0.5) * 0.5, 0.72, true);
+    }
+  }
+
+  /**
+   * Eerie 8-bit spectral wail & shimmer as a voodoo ghost floats up the chimney!
+   */
+  public playVoodooGhost(pan = 0): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // 1. Warbling theremin-like retro ghost wail rising up the flue
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(760, now + 0.36);
+    osc.frequency.exponentialRampToValueAtTime(510, now + 0.68);
+    osc.frequency.exponentialRampToValueAtTime(980, now + 1.05);
+
+    const vibrato = ctx.createOscillator();
+    vibrato.type = 'sine';
+    vibrato.frequency.value = 9.5;
+    const vibGain = ctx.createGain();
+    vibGain.gain.value = 28;
+    vibrato.connect(vibGain);
+    vibGain.connect(osc.frequency);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.11, now + 0.09);
+    g.gain.exponentialRampToValueAtTime(0.065, now + 0.65);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 1.12);
+
+    osc.connect(g);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+      g.connect(p);
+      p.connect(this.compressor);
+    } else {
+      g.connect(this.compressor);
+    }
+
+    osc.start(now);
+    vibrato.start(now);
+    osc.stop(now + 1.15);
+    vibrato.stop(now + 1.15);
+
+    // 2. Spooky descending minor sparkle chime
+    const notes = [880, 740, 622.25, 987.77];
+    notes.forEach((f, idx) => {
+      const t0 = now + 0.08 + idx * 0.09;
+      const chime = ctx.createOscillator();
+      chime.type = 'triangle';
+      chime.frequency.setValueAtTime(f, t0);
+      const cg = ctx.createGain();
+      cg.gain.setValueAtTime(0.0001, t0);
+      cg.gain.linearRampToValueAtTime(0.045, t0 + 0.01);
+      cg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.24);
+      chime.connect(cg);
+      cg.connect(this.compressor!);
+      chime.start(t0);
+      chime.stop(t0 + 0.26);
+    });
+  }
+
+  /**
+   * Cheerful retro "mm-YUM!" double-chirp & bright happy chime when pulling back perfectly cooked food!
+   */
+  public playYumSound(pan = 0): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 3200;
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+      lp.connect(p);
+      p.connect(this.compressor);
+    } else {
+      lp.connect(this.compressor);
+    }
+
+    // Playful "mm-" warm hum + "YUM!" happy rising major triad arpeggio
+    const melody = [
+      { freq: 440.0, offset: 0.0, dur: 0.085, type: 'triangle' as OscillatorType, amp: 0.095 },
+      { freq: 554.37, offset: 0.075, dur: 0.085, type: 'square' as OscillatorType, amp: 0.068 },
+      { freq: 659.25, offset: 0.15, dur: 0.095, type: 'square' as OscillatorType, amp: 0.072 },
+      { freq: 880.0, offset: 0.23, dur: 0.24, type: 'square' as OscillatorType, amp: 0.078 },
+    ];
+
+    for (const m of melody) {
+      const t0 = now + m.offset;
+      const osc = ctx.createOscillator();
+      osc.type = m.type;
+      osc.frequency.setValueAtTime(m.freq, t0);
+      if (m.offset === 0) {
+        osc.frequency.linearRampToValueAtTime(m.freq * 1.12, t0 + m.dur);
+      }
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(m.amp, t0 + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + m.dur);
+      osc.connect(g);
+      g.connect(lp);
+      osc.start(t0);
+      osc.stop(t0 + m.dur + 0.02);
+    }
+  }
+
+  /**
+   * Cozy peg-hook tap + burlap rustle when hanging an extra bag/stocking dropped by Dubbi.
+   */
+  public playBagHang(pan = 0): void {
+    this.playSackStash(pan);
+    this.playStick(pan, 'place');
   }
 
   public dispose(): void {

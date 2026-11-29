@@ -5,7 +5,14 @@
  * fire scorching/burning visuals, and One-Ring room darkening.
  */
 
-import { DecorItemId, DecorOffsets, HearthDecorState } from './progression';
+import {
+  DecorItemId,
+  DecorOffsets,
+  HearthDecorState,
+  isStockingSeason,
+  ITEMS_PER_BAG,
+  MAX_EXTRA_BAGS,
+} from './progression';
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -18,15 +25,23 @@ export interface DecorRenderBounds {
   hearthY: number;
 }
 
-export interface DecorHitBox {
-  id: DecorItemId;
-  // Normalized 0..1 viewport bounding box
+export interface StorageBagBox {
   x: number;
   y: number;
   w: number;
   h: number;
   cx: number;
   cy: number;
+}
+
+export interface DecorHitBox extends StorageBagBox {
+  id: DecorItemId;
+}
+
+export interface DecorPivotTransform {
+  pivotX: number; // screen-space pixel X of grab origin
+  pivotY: number; // screen-space pixel Y of grab origin
+  angle: number;  // gravity-pendulum angle in radians
 }
 
 const DECOR_DRAW_ORDER: DecorItemId[] = [
@@ -130,6 +145,182 @@ export class HearthDecorRenderer {
     return boxes;
   }
 
+  private getExtraBagSlots(
+    displayW: number,
+    displayH: number,
+    bounds: DecorRenderBounds,
+    extraBags: number
+  ): Array<{
+    baseX: number;
+    baseY: number;
+    mainCol: string;
+    stripeCol: string;
+    flip: 1 | -1;
+    phase: number;
+  }> {
+    const count = clamp(Math.floor(extraBags), 0, MAX_EXTRA_BAGS);
+    if (count <= 0) return [];
+    const { cellW, px, cavityLeftPx, cavitySpanPx, hearthFloorPx } = this.getLayoutMetrics(
+      displayW,
+      displayH,
+      bounds
+    );
+    const { sideWidth } = bounds;
+    const leftWallX = Math.max(px * 1.3, sideWidth * cellW * 0.22);
+    const rightWallX = displayW - Math.max(px * 5.8, sideWidth * cellW * 0.78);
+    const jambStep = Math.max(px * 8.5, Math.min(px * 11, (hearthFloorPx - px * 20) / 3));
+
+    const allSlots: Array<{
+      baseX: number;
+      baseY: number;
+      mainCol: string;
+      stripeCol: string;
+      flip: 1 | -1;
+      phase: number;
+    }> = [
+      // Upper mantel arch (8 evenly spaced bags between starter stockings 1 & 2, slots 3..10)
+      {
+        baseX: cavityLeftPx + cavitySpanPx * 0.16 - px * 2,
+        baseY: px * 4.5,
+        mainCol: '#b83227',
+        stripeCol: '#ffd166',
+        flip: 1,
+        phase: 0.7,
+      },
+      {
+        baseX: cavityLeftPx + cavitySpanPx * 0.84 - px * 2,
+        baseY: px * 4.5,
+        mainCol: '#247347',
+        stripeCol: '#e85d4a',
+        flip: -1,
+        phase: 2.9,
+      },
+      {
+        baseX: cavityLeftPx + cavitySpanPx * 0.26 - px * 2,
+        baseY: px * 4.7,
+        mainCol: '#2e5ea8',
+        stripeCol: '#f2e8dc',
+        flip: 1,
+        phase: 1.5,
+      },
+      {
+        baseX: cavityLeftPx + cavitySpanPx * 0.74 - px * 2,
+        baseY: px * 4.7,
+        mainCol: '#9e2b6b',
+        stripeCol: '#ffd166',
+        flip: -1,
+        phase: 4.1,
+      },
+      {
+        baseX: cavityLeftPx + cavitySpanPx * 0.36 - px * 2,
+        baseY: px * 4.9,
+        mainCol: '#c44b23',
+        stripeCol: '#2b7a3d',
+        flip: 1,
+        phase: 2.2,
+      },
+      {
+        baseX: cavityLeftPx + cavitySpanPx * 0.64 - px * 2,
+        baseY: px * 4.9,
+        mainCol: '#2b6b54',
+        stripeCol: '#ffd166',
+        flip: -1,
+        phase: 5.0,
+      },
+      {
+        baseX: cavityLeftPx + cavitySpanPx * 0.45 - px * 2,
+        baseY: px * 5.0,
+        mainCol: '#7b3294',
+        stripeCol: '#f2e8dc',
+        flip: 1,
+        phase: 3.4,
+      },
+      {
+        baseX: cavityLeftPx + cavitySpanPx * 0.55 - px * 2,
+        baseY: px * 5.0,
+        mainCol: '#c92647',
+        stripeCol: '#ffd166',
+        flip: -1,
+        phase: 1.1,
+      },
+      // Left & right brick jamb pegs (6 side bags, slots 11..16)
+      {
+        baseX: leftWallX,
+        baseY: px * 6.0,
+        mainCol: '#a63820',
+        stripeCol: '#ffd166',
+        flip: 1,
+        phase: 0.4,
+      },
+      {
+        baseX: rightWallX,
+        baseY: px * 6.0,
+        mainCol: '#1f6e52',
+        stripeCol: '#e85d4a',
+        flip: -1,
+        phase: 2.6,
+      },
+      {
+        baseX: leftWallX,
+        baseY: px * 6.0 + jambStep,
+        mainCol: '#2c5296',
+        stripeCol: '#ffd166',
+        flip: 1,
+        phase: 1.8,
+      },
+      {
+        baseX: rightWallX,
+        baseY: px * 6.0 + jambStep,
+        mainCol: '#8f2957',
+        stripeCol: '#f2e8dc',
+        flip: -1,
+        phase: 4.5,
+      },
+      {
+        baseX: leftWallX,
+        baseY: px * 6.0 + jambStep * 2,
+        mainCol: '#b8681f',
+        stripeCol: '#2b7a3d',
+        flip: 1,
+        phase: 3.1,
+      },
+      {
+        baseX: rightWallX,
+        baseY: px * 6.0 + jambStep * 2,
+        mainCol: '#287a3d',
+        stripeCol: '#ffd166',
+        flip: -1,
+        phase: 5.5,
+      },
+    ];
+    return allSlots.slice(0, count);
+  }
+
+  /**
+   * Returns normalized (0..1) drop-zone hitboxes for all extra bags/stockings dropped by Dubbi.
+   */
+  public getExtraBagHitBoxes(
+    displayW: number,
+    displayH: number,
+    bounds: DecorRenderBounds,
+    extraBags: number
+  ): StorageBagBox[] {
+    if (extraBags <= 0) return [];
+    const safeW = Math.max(1, displayW);
+    const safeH = Math.max(1, displayH);
+    const { px } = this.getLayoutMetrics(safeW, safeH, bounds);
+    const slots = this.getExtraBagSlots(safeW, safeH, bounds, extraBags);
+    return slots.map((s) => {
+      const rawX = s.flip === 1 ? s.baseX - px * 0.5 : s.baseX - px * 2.5;
+      const rawY = s.baseY - px * 0.4;
+      const x = rawX / safeW;
+      const y = rawY / safeH;
+      const w = (px * 7) / safeW;
+      const h = (px * 10.5) / safeH;
+      return { x, y, w, h, cx: x + w * 0.5, cy: y + h * 0.5 };
+    });
+  }
+
   /**
    * Returns the top-most placed individual decoration under normalized coordinates (normX, normY).
    * Checks smaller foreground items before wide overhead garlands.
@@ -171,10 +362,15 @@ export class HearthDecorRenderer {
     grabbedDecorId: DecorItemId | null,
     time: number,
     liveHeat: number,
-    roomDarkness = 0
+    roomDarkness = 0,
+    pivots?: Partial<Record<DecorItemId, DecorPivotTransform>>,
+    sackItemCount = 0,
+    highlightSacks = false,
+    extraBags = 0
   ): void {
-    const anyActive = DECOR_DRAW_ORDER.some((id) => decor[id]);
+    const anyActive = DECOR_DRAW_ORDER.some((id) => decor[id]) || extraBags > 0;
     if (!anyActive) return;
+    const stockingSeason = isStockingSeason();
 
     const { cellW, px, cavityLeftPx, cavityRightPx, cavitySpanPx, hearthFloorPx } =
       this.getLayoutMetrics(displayW, displayH, bounds);
@@ -193,8 +389,9 @@ export class HearthDecorRenderer {
       const off = offsets[id];
       const burn = clamp(burnProgress[id] ?? 0, 0, 1);
       const isGrabbed = grabbedDecorId === id;
+      const pivot = pivots?.[id];
       const jitterX = burn > 0.04 ? Math.sin(time * 38 + id.length * 3) * px * 0.45 * burn : 0;
-      const jitterY = isGrabbed ? Math.sin(time * 12) * px * 0.25 : 0;
+      const jitterY = isGrabbed ? Math.sin(time * 12) * px * 0.15 : 0;
       const ox = (off?.dx ?? 0) * displayW + jitterX;
       const oy = (off?.dy ?? 0) * displayH + jitterY;
 
@@ -217,6 +414,12 @@ export class HearthDecorRenderer {
       if (roomDarkness > 0.02) {
         ctx.globalAlpha = clamp(1 - roomDarkness * 0.62, 0.28, 1);
       }
+      // Gravity-pendulum pivot strictly around the exact grab origin!
+      if (pivot && Math.abs(pivot.angle) > 0.002) {
+        ctx.translate(pivot.pivotX, pivot.pivotY);
+        ctx.rotate(pivot.angle);
+        ctx.translate(-pivot.pivotX, -pivot.pivotY);
+      }
       drawFn(put, ox, oy, burn);
 
       // Subtle glowing ember flame tongues licking off a burning decoration
@@ -236,25 +439,153 @@ export class HearthDecorRenderer {
       ctx.restore();
     };
 
+    // Distinct holiday color segment palettes (4 festive stripes per stocking, high contrast against base color)
+    const getStockingSegmentColors = (mainCol: string, bagIdx: number): [string, string, string, string] => {
+      const palettes: Array<[string, string, string, string]> = [
+        ['#ffd147', '#2fa84f', '#48b8ff', '#f5f0e1'], // gold, holly green, ice blue, snow cream
+        ['#e63232', '#ffd147', '#48b8ff', '#f5f0e1'], // berry red, gold, ice blue, snow cream
+        ['#ffd147', '#e63975', '#34c759', '#f5f0e1'], // gold, cranberry, bright green, snow cream
+        ['#34c759', '#ffd147', '#ff6b35', '#70d6ff'], // holly green, gold, tangerine, frost blue
+      ];
+      // Pick palette whose colors contrast cleanly with this stocking's knit base
+      if (mainCol === '#c92626' || mainCol === '#b83227' || mainCol === '#a63820' || mainCol === '#c44b23') {
+        return palettes[0];
+      }
+      if (mainCol === '#236e37' || mainCol === '#247347' || mainCol === '#2b6b54' || mainCol === '#1f6e52' || mainCol === '#287a3d') {
+        return palettes[1];
+      }
+      return palettes[(bagIdx + 2) % palettes.length];
+    };
+
+    // Earthy brown, green, and beige woven segment palettes for burlap bags (no two adjacent stripes share a color)
+    const BAG_SEGMENT_PALETTES: Array<[string, string, string, string]> = [
+      ['#4d2912', '#3f6e34', '#e6d2aa', '#4d2912'], // brown, green, beige, brown
+      ['#3f6e34', '#e6d2aa', '#4d2912', '#3f6e34'], // green, beige, brown, green
+      ['#e6d2aa', '#4d2912', '#3f6e34', '#e6d2aa'], // beige, brown, green, beige
+    ];
+    const BAG_SEGMENT_HIGHLIGHT: Record<string, string> = {
+      '#4d2912': '#6e3d1d', // warm saddle brown weave accent
+      '#3f6e34': '#578f49', // moss green weave accent
+      '#e6d2aa': '#f5e7c9', // linen beige weave accent
+    };
+
     const drawSingleStocking = (
       put: (x: number, y: number, color: string, w?: number, h?: number) => void,
       baseX: number,
       baseY: number,
       mainCol: string,
-      stripeCol: string,
+      _stripeCol: string,
       flip: 1 | -1,
-      phase: number
+      phase: number,
+      storedCount: number,
+      bagIdx: number
     ) => {
+      const filled = clamp(Math.floor(storedCount), 0, ITEMS_PER_BAG);
       const sway = Math.round(Math.sin(time * 1.9 + phase) * 0.55) * px;
       const sx = baseX + sway;
-      put(sx, baseY, '#f2e8dc', 4, 2);
-      put(sx, baseY + px * 1, '#cfc0b0', 4, 1);
-      put(sx, baseY + px * 2, mainCol, 4, 5);
-      put(sx, baseY + px * 4, stripeCol, 4, 1);
-      const toeX = flip === 1 ? sx + px * 2 : sx - px * 2;
-      put(toeX, baseY + px * 6, mainCol, 4, 3);
-      put(flip === 1 ? toeX + px * 3 : toeX, baseY + px * 6, '#f2e8dc', 1, 3);
-      put(sx, baseY + px * 9, 'rgba(10,4,6,0.45)', 4, 1);
+
+      // Drop-target golden pulse border when player is dragging a falling item
+      if (highlightSacks) {
+        const pulse = Math.sin(time * 10) > 0 ? '#ffd166' : '#ff9924';
+        put(sx - px, baseY - px, pulse, 6, 1);
+        put(sx - px, baseY + px * 10, pulse, 6, 1);
+        put(sx - px, baseY, pulse, 1, 10);
+        put(sx + px * 5, baseY, pulse, 1, 10);
+      }
+
+      if (stockingSeason) {
+        // Festive Xmas Stocking (Nov 12 – Jan 23):
+        // One vibrant holiday color stripe per added object (0..4, filling bottom to top!)
+        const legW = filled >= 2 ? 5 : 4;
+        const segColors = getStockingSegmentColors(mainCol, bagIdx);
+
+        if (filled >= ITEMS_PER_BAG) {
+          // Peeking festive treats at top cuff when completely full (4/4)
+          put(sx + px * 0.5, baseY - px, '#d15c44', 1, 1);
+          put(sx + px * 2, baseY - px, '#fff5e0', 1, 1);
+          put(sx + px * 3, baseY - px, '#ffd147', 1, 1);
+        }
+
+        // Fluffy white cuff (rows 0..1)
+        put(sx, baseY, '#f2e8dc', 4, 1);
+        put(sx, baseY + px * 1, '#cfc0b0', 4, 1);
+
+        // Knit stocking shaft (rows 2..6) and foot (rows 7..9)
+        put(sx, baseY + px * 2, mainCol, legW, 5);
+        const footW = legW + 2;
+        const footStartX = flip === 1 ? sx : sx - px * 2;
+        put(footStartX, baseY + px * 7, mainCol, footW, 3);
+        // White heel/toe trim cap flush at toe tip
+        const toeCapX = flip === 1 ? footStartX + px * (footW - 1) : footStartX;
+        put(toeCapX, baseY + px * 7, '#f2e8dc', 1, 3);
+
+        // 1 crisp colored holiday stripe per stored item (bottom-up: row 8 -> 6 -> 4 -> 2)
+        if (filled >= 1) {
+          // Segment 1 across foot (flush against white toe cap)
+          const seg1X = flip === 1 ? footStartX : footStartX + px;
+          put(seg1X, baseY + px * 8, segColors[0], footW - 1, 1);
+        }
+        if (filled >= 2) {
+          // Segment 2 across lower shaft
+          put(sx, baseY + px * 6, segColors[1], legW, 1);
+        }
+        if (filled >= 3) {
+          // Segment 3 across mid shaft
+          put(sx, baseY + px * 4, segColors[2], legW, 1);
+        }
+        if (filled >= 4) {
+          // Segment 4 across upper shaft
+          put(sx, baseY + px * 2, segColors[3], legW, 1);
+        }
+
+        put(sx, baseY + px * 10, 'rgba(10,4,6,0.45)', legW, 1);
+      } else {
+        // Weathered Stitched Burlap Bag (Jan 24 – Nov 11):
+        // One woven brown, green, or beige segment stripe per added object (0..4, bottom to top!)
+        const burlapMain = flip === 1 ? '#8c683e' : '#805e37';
+        const burlapShade = '#4a321a';
+        const burlapLight = '#b8915c';
+        const bagPalette = BAG_SEGMENT_PALETTES[bagIdx % BAG_SEGMENT_PALETTES.length];
+
+        // Iron wall peg + gathered burlap neck + hemp twine tie (rows -1..1)
+        put(sx + px * 1.5, baseY - px, '#3d333b', 1, 1);
+        put(sx + px * 0.5, baseY, burlapLight, 3, 1);
+        put(sx + px * 0.5, baseY + px * 1, '#3b2110', 3, 1);
+
+        if (filled >= ITEMS_PER_BAG) {
+          // Tiny peeking goodies at sack rim when completely full (4/4)
+          put(sx + px * 1, baseY - px, '#d15c44', 1, 1);
+          put(sx + px * 2.5, baseY - px, '#ffd147', 1, 1);
+        }
+
+        // Plump stitched burlap belly (rows 2..9)
+        const wCells = filled >= 2 ? 6 : 5;
+        const leftShift = filled >= 2 ? -px * 0.5 : 0;
+        const innerX = sx + leftShift + px * 0.5;
+        const innerW = wCells - 1;
+        put(sx + leftShift, baseY + px * 2, burlapShade, wCells, 8);
+        put(innerX, baseY + px * 2, burlapMain, innerW, 7);
+
+        // Subtle empty burlap weave texture when unfilled
+        if (filled === 0) {
+          put(innerX + px * 0.5, baseY + px * 4, burlapLight, 1, 1);
+          put(innerX + px * 2.5, baseY + px * 6, burlapLight, 1, 1);
+        }
+
+        // 1 brown, green, or beige woven stripe segment per stored item (bottom-up: row 8 -> 6 -> 4 -> 2)
+        const segRows = [8, 6, 4, 2];
+        for (let s = 0; s < filled; s++) {
+          const segCol = bagPalette[s];
+          const accentCol = BAG_SEGMENT_HIGHLIGHT[segCol] ?? segCol;
+          const ry = baseY + px * segRows[s];
+          put(innerX, ry, segCol, innerW, 1);
+          // Tiny woven stitch highlight pixel so the stripe reads as textured sack cloth
+          put(innerX + px * ((s % 2) + 1), ry, accentCol, 1, 1);
+        }
+
+        // Bottom shadow under sack
+        put(sx + leftShift, baseY + px * 10, 'rgba(10,4,6,0.45)', wCells, 1);
+      }
     };
 
     const drawSingleCandle = (
@@ -374,20 +705,57 @@ export class HearthDecorRenderer {
       });
     }
 
-    // 4. Separate Red Knit Holiday Stocking (left upper masonry)
+    // 4. Separate Left Xmas Stocking / Burlap Storage Sack
+    let bagRenderIdx = 0;
     if (decor.stocking_left) {
+      const idx = bagRenderIdx;
+      const storedCount = clamp(sackItemCount - idx * ITEMS_PER_BAG, 0, ITEMS_PER_BAG);
+      bagRenderIdx++;
       renderWithOffset('stocking_left', (put) => {
         const leftX = cavityLeftPx + px * 2;
-        drawSingleStocking(put, leftX, px * 4.2, '#c92626', '#2b7a3d', 1, 0);
+        drawSingleStocking(put, leftX, px * 4.2, '#c92626', '#2b7a3d', 1, 0, storedCount, idx);
       });
     }
 
-    // 5. Separate Green Knit Holiday Stocking (right upper masonry)
+    // 5. Separate Right Xmas Stocking / Burlap Storage Sack
     if (decor.stocking_right) {
+      const idx = bagRenderIdx;
+      const storedCount = clamp(sackItemCount - idx * ITEMS_PER_BAG, 0, ITEMS_PER_BAG);
+      bagRenderIdx++;
       renderWithOffset('stocking_right', (put) => {
         const rightX = cavityRightPx - px * 6;
-        drawSingleStocking(put, rightX, px * 4.2, '#236e37', '#e8a838', -1, 2.2);
+        drawSingleStocking(put, rightX, px * 4.2, '#236e37', '#e8a838', -1, 2.2, storedCount, idx);
       });
+    }
+
+    // 5b. Extra Hanging Xmas Stockings / Burlap Sacks gifted by Dubbi the house elf (+4 storage each!)
+    if (extraBags > 0) {
+      const extraSlots = this.getExtraBagSlots(displayW, displayH, bounds, extraBags);
+      const putPlain = (x: number, y: number, color: string, w = 1, h = 1) => {
+        ctx.fillStyle = color;
+        ctx.fillRect(snap(x), snap(y), px * w, px * h);
+      };
+      ctx.save();
+      if (roomDarkness > 0.02) {
+        ctx.globalAlpha = clamp(1 - roomDarkness * 0.62, 0.28, 1);
+      }
+      for (const slot of extraSlots) {
+        const idx = bagRenderIdx;
+        const storedCount = clamp(sackItemCount - idx * ITEMS_PER_BAG, 0, ITEMS_PER_BAG);
+        bagRenderIdx++;
+        drawSingleStocking(
+          putPlain,
+          slot.baseX,
+          slot.baseY,
+          slot.mainCol,
+          slot.stripeCol,
+          slot.flip,
+          slot.phase,
+          storedCount,
+          idx
+        );
+      }
+      ctx.restore();
     }
 
     // 6. Separate Left Beeswax Candle

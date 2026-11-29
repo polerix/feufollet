@@ -1,23 +1,54 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
+  BagStorage,
+  BurnedVisitorsMap,
+  CONSUMABLE_TOOL_IDS,
+  ConsumableStock,
+  ConsumableToolId,
   DecorItemId,
   DecorRespawnMap,
   formatTimeRemaining,
+  getLocalDateKey,
   HearthDecorState,
+  isConsumableTool,
+  isSmileFood,
+  isStockingSeason,
   MagicFireTheme,
+  MAX_HEARTH_BAGS,
   PaperKind,
+  PinnedVisitorsMap,
   ProgressionSnapshot,
   REGULAR_WOOD_TYPE_IDS,
+  SMILES_TO_UNLOCK_EXTRA_BAGS,
   StickToolKind,
+  STORABLE_ITEM_IDS,
   UNLOCK_CATALOG,
   UnlockCategory,
   UnlockDefinition,
+  VISITOR_CATALOG,
+  VISITOR_IDS,
   WOOD_PROFILES,
   WOOD_SELECTOR_UNLOCK_SEC,
   WoodChoice,
   WoodPileStock,
   WoodRestockProgress,
 } from '../fireplace/progression';
+import {
+  FLAME_TECHNIQUE_CATALOG,
+  FLAME_TECHNIQUE_IDS,
+  FlameTechniqueId,
+} from '../fireplace/proceduralFlames';
+import {
+  CrossedAxesIcon,
+  DecorIcon,
+  FlameTechniqueIcon,
+  MagicFireIcon,
+  PaperIcon,
+  SparklesIcon,
+  StorageContainerIcon,
+  ToolIcon,
+  WoodIcon,
+} from './PixelIcons';
 
 interface ControlDockProps {
   fuel: number;
@@ -42,8 +73,17 @@ interface ControlDockProps {
   decorRespawnAtCare: DecorRespawnMap;
   hasMovedDecor: boolean;
   magicTheme: MagicFireTheme;
+  flameTechnique: FlameTechniqueId;
   sparklesEnabled: boolean;
   stickTool: StickToolKind;
+  toolStock: ConsumableStock;
+  sackStorage: BagStorage;
+  activeBagCount: number;
+  maxBagCapacity: number;
+  smileCount: number;
+  everFoundOneRing: boolean;
+  pinnedVisitors: PinnedVisitorsMap;
+  burnedVisitorsByDate: BurnedVisitorsMap;
   openDrawer: UnlockCategory | null;
   unseenCategories: Record<UnlockCategory, boolean>;
   recentUnlock: UnlockDefinition | null;
@@ -62,64 +102,142 @@ interface ControlDockProps {
   onResetDecorPositions: () => void;
   onTossPaper: (kind: PaperKind) => void;
   onSelectStickTool: (tool: StickToolKind) => void;
-  onResetStickRoast: () => void;
+  onRetrieveFromSack: (id: ConsumableToolId) => void;
+  onStashToSack: (id: ConsumableToolId) => void;
+  onTossBagCoal: () => void;
   onSelectMagicTheme: (theme: MagicFireTheme) => void;
+  onSelectFlameTechnique: (technique: FlameTechniqueId) => void;
   onToggleSparkles: () => void;
   onDismissToast: () => void;
 }
 
-/**
- * Crisp 16x16 pixel-art icon of two crossed woodcutting axes forming an "X"
- * used instead of a browser "no" symbol whenever an item is unavailable.
- */
-const CrossedAxesIcon: React.FC<{ className?: string }> = ({ className = 'w-3.5 h-3.5 shrink-0' }) => (
-  <svg
-    viewBox="0 0 16 16"
-    shapeRendering="crispEdges"
-    aria-hidden="true"
-    className={className}
-  >
-    {/* Dark blade outlines */}
-    <rect x="2" y="1" width="4" height="4" fill="#140905" />
-    <rect x="10" y="1" width="4" height="4" fill="#140905" />
-    {/* Left & right steel axe heads */}
-    <rect x="3" y="2" width="3" height="2" fill="#d6dde6" />
-    <rect x="2" y="2" width="1" height="3" fill="#ffffff" />
-    <rect x="10" y="2" width="3" height="2" fill="#d6dde6" />
-    <rect x="13" y="2" width="1" height="3" fill="#ffffff" />
-    {/* Crossed wooden handles forming an "X" */}
-    <path d="M4 4h2v2H4zM6 6h2v2H6zM8 8h2v2H8zM10 10h2v2h-2zM12 12h2v2h-2z" fill="#b56b32" />
-    <path d="M10 4h2v2h-2zM8 6h2v2H8zM6 8h2v2H6zM4 10h2v2H4zM2 12h2v2H2z" fill="#cf7f40" />
-    {/* Handle crossing shadow */}
-    <rect x="7" y="7" width="2" height="2" fill="#7a4119" />
-  </svg>
-);
-
 const CATEGORY_META: Record<UnlockCategory, { buttonLabel: string; windowTitle: string }> = {
+  flame: { buttonLabel: 'FLAME', windowTitle: 'FLAME.ENGINE' },
   wood: { buttonLabel: 'WOOD', windowTitle: 'FUEL.WOOD' },
   decor: { buttonLabel: 'DECOR', windowTitle: 'HEARTH.DECOR' },
   kindling: { buttonLabel: 'KINDLING', windowTitle: 'PAPER.KINDLING' },
-  stick: { buttonLabel: 'STICKS', windowTitle: 'ROAST.STICKS' },
+  stick: { buttonLabel: 'TOOL RACK', windowTitle: 'TOOL.RACK' },
   magic: { buttonLabel: 'MAGIC', windowTitle: 'MAGIC.FIRE' },
-};
-
-const THEME_SWATCH: Record<MagicFireTheme, string> = {
-  classic: '#ff8a1e',
-  emerald: '#32e66b',
-  cobalt: '#3ba3ff',
-  violet: '#d44dff',
-  prismatic: 'linear-gradient(90deg, #ff4747 0%, #ffd43b 33%, #3be676 66%, #459cff 100%)',
 };
 
 const STICK_LABELS: Record<StickToolKind, string> = {
   poker: 'IRON POKER',
+  pointy_stick: 'POINTY STICK',
   marshmallow: 'MARSHMALLOW',
   monkey_hand: 'MONKEY HAND',
-  wiener: 'WIENER',
+  wiener: 'LONG SAUSAGE',
   smores: "S'MORES",
-  rat: 'RAT',
+  chestnut: 'CHESTNUT',
+  apple: 'HEARTH APPLE',
+  bannock: 'BANNOCK BREAD',
+  rat: 'RAT ON STICK',
   voodoo: 'VOODOO DOLL',
   one_ring: 'THE ONE RING',
+};
+
+const STICK_HINTS: Record<StickToolKind, string> = {
+  poker: 'POKE · SCRAPE · DRAG WOOD',
+  pointy_stick: 'PICK UP DROPS (<20s) · NOT BAGS',
+  marshmallow: 'PULL BACK PERFECT -> YUM!',
+  monkey_hand: 'MOVE DECOR · BURN (5x RESPAWN)',
+  wiener: 'PULL BACK PERFECT -> YUM!',
+  smores: 'PULL BACK PERFECT -> YUM!',
+  chestnut: 'PULL BACK PERFECT -> YUM!',
+  apple: 'PULL BACK PERFECT -> YUM!',
+  bannock: 'PULL BACK PERFECT -> YUM!',
+  rat: 'PULL BACK PERFECT -> YUM!',
+  voodoo: 'BURN -> VOODOO GHOST!',
+  one_ring: 'DRAWS HEAT · DARKENS ROOM',
+};
+
+interface IconTileButtonProps {
+  tooltipTitle: string;
+  tooltipSub?: string;
+  active?: boolean;
+  unavailable?: boolean;
+  amber?: boolean;
+  badge?: string | number | null;
+  ariaPressed?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}
+
+/**
+ * Icon-only Amiga Workbench option tile with crisp hover/focus pixel tooltip
+ * replacing verbose text labels inside expanded panel menus.
+ */
+const IconTileButton: React.FC<IconTileButtonProps> = ({
+  tooltipTitle,
+  tooltipSub,
+  active = false,
+  unavailable = false,
+  amber = false,
+  badge = null,
+  ariaPressed,
+  onClick,
+  children,
+}) => {
+  const [hovered, setHovered] = useState(false);
+
+  const variantClass = active
+    ? 'wb-btn-active cursor-pointer'
+    : unavailable
+    ? 'wb-btn-unavailable cursor-crossed-axes'
+    : amber
+    ? 'wb-btn-amber cursor-pointer'
+    : 'wb-btn cursor-pointer';
+
+  const fullTitle = tooltipSub ? `${tooltipTitle} — ${tooltipSub}` : tooltipTitle;
+
+  return (
+    <div className="relative inline-flex">
+      {hovered && (
+        <div
+          role="tooltip"
+          className="pointer-events-none absolute bottom-full mb-2 left-1/2 -translate-x-1/2 wb-panel px-2.5 py-1.5 whitespace-nowrap z-40"
+        >
+          <div className="font-pixel text-[9px] text-[#ffd166] leading-tight">{tooltipTitle}</div>
+          {tooltipSub && (
+            <div className="font-pixel-readout text-sm text-[#e0ccb9] leading-none mt-0.5">
+              {tooltipSub}
+            </div>
+          )}
+        </div>
+      )}
+
+      <button
+        type="button"
+        disabled={unavailable}
+        onClick={onClick}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        onFocus={() => setHovered(true)}
+        onBlur={() => setHovered(false)}
+        aria-pressed={ariaPressed}
+        aria-label={fullTitle}
+        title={fullTitle}
+        className={`${variantClass} relative w-11 h-11 flex items-center justify-center shrink-0 focus-visible:outline-2 focus-visible:outline-[#ffd166]`}
+      >
+        <div className={unavailable ? 'opacity-35' : ''}>{children}</div>
+
+        {unavailable && (
+          <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <CrossedAxesIcon className="w-5 h-5" />
+          </span>
+        )}
+
+        {badge !== null && badge !== undefined && !unavailable && (
+          <span
+            className={`pointer-events-none absolute bottom-0 right-0.5 font-pixel-readout text-xs leading-none drop-shadow-[1px_1px_0_#000] ${
+              active ? 'text-[#160a05] drop-shadow-none font-bold' : 'text-[#ffd166]'
+            }`}
+          >
+            {badge}
+          </span>
+        )}
+      </button>
+    </div>
+  );
 };
 
 export const ControlDock: React.FC<ControlDockProps> = ({
@@ -145,8 +263,17 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   decorRespawnAtCare,
   hasMovedDecor,
   magicTheme,
+  flameTechnique,
   sparklesEnabled,
   stickTool,
+  toolStock,
+  sackStorage,
+  activeBagCount,
+  maxBagCapacity,
+  smileCount,
+  everFoundOneRing,
+  pinnedVisitors,
+  burnedVisitorsByDate,
   openDrawer,
   unseenCategories,
   recentUnlock,
@@ -165,12 +292,17 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onResetDecorPositions,
   onTossPaper,
   onSelectStickTool,
-  onResetStickRoast,
+  onRetrieveFromSack,
+  onStashToSack,
+  onTossBagCoal,
   onSelectMagicTheme,
+  onSelectFlameTechnique,
   onToggleSparkles,
   onDismissToast,
 }) => {
   const unlockedSet = new Set(progression.unlockedIds);
+  const stockingSeason = isStockingSeason();
+  const storageContainerName = stockingSeason ? 'XMAS STOCKING' : 'BURLAP SACK';
 
   const fuelPct = fireLit
     ? Math.max(0, Math.min(100, Math.round(((fuel - 0.2) / 0.8) * 100)))
@@ -193,11 +325,15 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   const woodUnlockedCount =
     (woodSelectorUnlocked ? REGULAR_WOOD_TYPE_IDS.length : 0) + (xmasCoalUnlocked ? 1 : 0);
 
+  const hasOneRingUnlocked =
+    everFoundOneRing || toolStock.one_ring > 0 || sackStorage.one_ring > 0;
+
   const categoryUnlockCounts: Record<UnlockCategory, { unlocked: number; total: number }> = {
+    flame: { unlocked: FLAME_TECHNIQUE_IDS.length, total: FLAME_TECHNIQUE_IDS.length },
     wood: { unlocked: woodUnlockedCount, total: REGULAR_WOOD_TYPE_IDS.length + 1 },
     decor: { unlocked: 0, total: 0 },
     kindling: { unlocked: 0, total: 0 },
-    stick: { unlocked: 0, total: 0 },
+    stick: { unlocked: 2 + (hasOneRingUnlocked ? 1 : 0), total: 3 }, // Iron Poker + Pointy Stick + One Ring (goblin 1/10)
     magic: { unlocked: 0, total: 0 },
   };
   for (const item of UNLOCK_CATALOG) {
@@ -207,16 +343,24 @@ export const ControlDock: React.FC<ControlDockProps> = ({
     }
   }
 
-  const unlockedOtherCategories = (['decor', 'kindling', 'stick', 'magic'] as UnlockCategory[]).filter(
+  const unlockedOtherCategories = (['decor', 'kindling', 'magic'] as UnlockCategory[]).filter(
     (cat) => categoryUnlockCounts[cat].unlocked > 0
   );
-  const drawerCategories: UnlockCategory[] = ['wood', ...unlockedOtherCategories];
+  const drawerCategories: UnlockCategory[] = ['flame', 'wood', 'stick', ...unlockedOtherCategories];
 
-  // Every decor item is an independent, separate unlockable item
+  // Every decor item is an independent, separate unlockable item; stockings switch seasonally (Nov 12 - Jan 23)
   const allDecorOptions: Array<{ id: DecorItemId; label: string; unlocked: boolean }> = [
     { id: 'garland', label: 'PINE GARLAND', unlocked: unlockedSet.has('decor_garland') },
-    { id: 'stocking_left', label: 'RED STOCKING', unlocked: unlockedSet.has('decor_stocking_left') },
-    { id: 'stocking_right', label: 'GREEN STOCKING', unlocked: unlockedSet.has('decor_stocking_right') },
+    {
+      id: 'stocking_left',
+      label: stockingSeason ? 'RED XMAS STOCKING' : 'LEFT BURLAP SACK',
+      unlocked: unlockedSet.has('decor_stocking_left'),
+    },
+    {
+      id: 'stocking_right',
+      label: stockingSeason ? 'GREEN XMAS STOCKING' : 'RIGHT BURLAP SACK',
+      unlocked: unlockedSet.has('decor_stocking_right'),
+    },
     { id: 'candle_left', label: 'LEFT CANDLE', unlocked: unlockedSet.has('decor_candle_left') },
     { id: 'candle_right', label: 'RIGHT CANDLE', unlocked: unlockedSet.has('decor_candle_right') },
     { id: 'lights', label: 'FAIRY LIGHTS', unlocked: unlockedSet.has('decor_lights') },
@@ -234,30 +378,39 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   ];
   const paperOptions = allPaperOptions.filter((p) => p.unlocked);
 
-  const allStickOptions: Array<{ tool: StickToolKind; label: string; unlocked: boolean }> = [
-    { tool: 'poker', label: 'IRON POKER', unlocked: true },
-    { tool: 'marshmallow', label: 'MARSHMALLOW', unlocked: unlockedSet.has('stick_marshmallow') },
-    { tool: 'monkey_hand', label: 'MONKEY HAND', unlocked: unlockedSet.has('stick_monkey_hand') },
-    { tool: 'wiener', label: 'WIENER', unlocked: unlockedSet.has('stick_wiener') },
-    { tool: 'smores', label: "S'MORES", unlocked: unlockedSet.has('stick_smores') },
-    { tool: 'rat', label: 'RAT', unlocked: unlockedSet.has('stick_rat') },
-    { tool: 'voodoo', label: 'VOODOO DOLL', unlocked: unlockedSet.has('stick_voodoo') },
-    { tool: 'one_ring', label: 'THE ONE RING', unlocked: unlockedSet.has('stick_one_ring') },
+  const hasStockFor = (id: ConsumableToolId): boolean =>
+    (toolStock[id] || 0) + (sackStorage[id] || 0) > 0;
+
+  // Turn off unavailable things on a stick from the menu if there is no stock on stick or in bags/stockings!
+  const allStickOptions: Array<{ tool: StickToolKind; visible: boolean }> = [
+    { tool: 'poker', visible: true },
+    { tool: 'pointy_stick', visible: true },
+    { tool: 'marshmallow', visible: unlockedSet.has('stick_marshmallow') && hasStockFor('marshmallow') },
+    { tool: 'wiener', visible: unlockedSet.has('stick_wiener') && hasStockFor('wiener') },
+    { tool: 'smores', visible: unlockedSet.has('stick_smores') && hasStockFor('smores') },
+    { tool: 'chestnut', visible: unlockedSet.has('stick_chestnut') && hasStockFor('chestnut') },
+    { tool: 'apple', visible: unlockedSet.has('stick_apple') && hasStockFor('apple') },
+    { tool: 'bannock', visible: unlockedSet.has('stick_bannock') && hasStockFor('bannock') },
+    { tool: 'rat', visible: unlockedSet.has('stick_rat') && hasStockFor('rat') },
+    { tool: 'voodoo', visible: unlockedSet.has('stick_voodoo') && hasStockFor('voodoo') },
+    { tool: 'monkey_hand', visible: unlockedSet.has('stick_monkey_hand') },
+    { tool: 'one_ring', visible: hasOneRingUnlocked && hasStockFor('one_ring') },
   ];
-  const stickOptions = allStickOptions.filter((s) => s.unlocked);
+  const stickOptions = allStickOptions.filter((s) => s.visible);
 
   const allMagicOptions: Array<{ theme: MagicFireTheme; label: string; unlocked: boolean }> = [
-    { theme: 'classic', label: 'CLASSIC', unlocked: true },
-    { theme: 'emerald', label: 'EMERALD', unlocked: unlockedSet.has('magic_emerald') },
-    { theme: 'cobalt', label: 'COBALT', unlocked: unlockedSet.has('magic_cobalt') },
-    { theme: 'violet', label: 'VIOLET', unlocked: unlockedSet.has('magic_violet') },
-    { theme: 'prismatic', label: 'PRISMATIC', unlocked: unlockedSet.has('magic_prismatic') },
+    { theme: 'classic', label: 'CLASSIC FIRE', unlocked: true },
+    { theme: 'emerald', label: 'EMERALD FLAME', unlocked: unlockedSet.has('magic_emerald') },
+    { theme: 'cobalt', label: 'COBALT FLAME', unlocked: unlockedSet.has('magic_cobalt') },
+    { theme: 'violet', label: 'VIOLET FLAME', unlocked: unlockedSet.has('magic_violet') },
+    { theme: 'prismatic', label: 'PRISMATIC FLAME', unlocked: unlockedSet.has('magic_prismatic') },
   ];
   const magicOptions = allMagicOptions.filter((m) => m.unlocked);
 
   const sparklesUnlocked = unlockedSet.has('magic_emerald');
 
-  const roastPct = Math.max(0, Math.min(100, Math.round((roastLevel / 1.1) * 100)));
+  const roastPct = Math.max(0, Math.min(100, Math.round((roastLevel / 1.24) * 100)));
+  const isPerfectFood = isSmileFood(stickTool);
   const roastLabel =
     stickTool === 'one_ring'
       ? oneRingPower > 0.25
@@ -268,16 +421,18 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         ? 'WARMING'
         : 'COOL GOLD'
       : stickTool === 'voodoo'
-      ? roastLevel > 0.4
+      ? roastLevel > 0.92
+        ? 'GHOST RISING!'
+        : roastLevel > 0.4
         ? 'CURSED!'
         : roastLevel > 0.12
         ? 'SPARKING'
         : 'CALM'
-      : roastLevel > 0.98
-      ? 'FLAMING!'
-      : roastLevel > 0.72
-      ? 'CHARRED'
-      : roastLevel > 0.38
+      : isPerfectFood && roastLevel >= 0.65 && roastLevel < 1.04
+      ? 'PERFECT! PULL!'
+      : roastLevel >= 1.04
+      ? 'BURNING UP!'
+      : roastLevel > 0.36
       ? 'GOLDEN'
       : roastLevel > 0.12
       ? 'TOASTING'
@@ -286,7 +441,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   const carePct = Math.max(0, Math.min(100, Math.round(progression.progressToNext * 100)));
 
   const canShowOpenDrawer =
-    openDrawer !== null && (openDrawer === 'wood' || categoryUnlockCounts[openDrawer].unlocked > 0);
+    openDrawer !== null &&
+    (openDrawer === 'flame' ||
+      openDrawer === 'wood' ||
+      openDrawer === 'stick' ||
+      categoryUnlockCounts[openDrawer].unlocked > 0);
 
   const selectedPileCount = selectedWood === 'mixed' ? null : woodStock[selectedWood];
   const selectedPileEmpty = selectedWood !== 'mixed' && woodStock[selectedWood] <= 0;
@@ -297,6 +456,9 @@ export const ControlDock: React.FC<ControlDockProps> = ({
           Math.ceil(WOOD_PROFILES[selectedWood].restockIntervalSec - woodRestockSec[selectedWood])
         )
       : 0;
+
+  const totalSackStored = STORABLE_ITEM_IDS.reduce((sum, id) => sum + (sackStorage[id] || 0), 0);
+  const bagsExpandedUnlocked = smileCount >= SMILES_TO_UNLOCK_EXTRA_BAGS;
 
   return (
     <>
@@ -388,6 +550,40 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               </div>
 
               <div className="p-2.5">
+                {openDrawer === 'flame' && (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {FLAME_TECHNIQUE_IDS.map((techId, idx) => {
+                        const meta = FLAME_TECHNIQUE_CATALOG[techId];
+                        const active = flameTechnique === techId;
+                        return (
+                          <IconTileButton
+                            key={techId}
+                            tooltipTitle={meta.label}
+                            tooltipSub={meta.spec}
+                            active={active}
+                            amber={techId === 'hybrid' && !active}
+                            badge={idx === 0 ? 'ALL' : idx}
+                            ariaPressed={active}
+                            onClick={() => onSelectFlameTechnique(techId)}
+                          >
+                            <FlameTechniqueIcon technique={techId} />
+                          </IconTileButton>
+                        );
+                      })}
+                    </div>
+
+                    <div className="wb-inset flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5">
+                      <span className="font-pixel text-[10px] text-[#ffd166] whitespace-nowrap">
+                        {FLAME_TECHNIQUE_CATALOG[flameTechnique].label}
+                      </span>
+                      <span className="font-pixel-readout text-base leading-none text-[#f4eadb]">
+                        {FLAME_TECHNIQUE_CATALOG[flameTechnique].spec} // [V] CYCLE
+                      </span>
+                    </div>
+                  </div>
+                )}
+
                 {openDrawer === 'wood' && (
                   <div className="flex flex-col gap-2">
                     <div className="wb-inset flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5">
@@ -414,24 +610,20 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         )}
                       </div>
                       <span className="font-pixel-readout text-sm leading-none text-[#c7afa0] whitespace-nowrap">
-                        PILES RESTOCK OVER TIME ONCE UNLOCKED
+                        HOVER ICON FOR WOOD STATS
                       </span>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
+                      <IconTileButton
+                        tooltipTitle="MIXED WOOD"
+                        tooltipSub="RANDOM LOGS · UNLIMITED"
+                        active={selectedWood === 'mixed'}
+                        ariaPressed={selectedWood === 'mixed'}
                         onClick={() => onSelectWood('mixed')}
-                        aria-pressed={selectedWood === 'mixed'}
-                        className={`${
-                          selectedWood === 'mixed' ? 'wb-btn-active' : 'wb-btn'
-                        } px-2.5 py-1.5 text-[10px] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#ffd166]`}
                       >
-                        <span>MIXED</span>
-                        <span className="font-pixel-readout text-sm leading-none text-[#c7afa0]">
-                          (RANDOM)
-                        </span>
-                      </button>
+                        <WoodIcon choice="mixed" />
+                      </IconTileButton>
 
                       {REGULAR_WOOD_TYPE_IDS.map((key) => {
                         const prof = WOOD_PROFILES[key];
@@ -444,59 +636,27 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         const isEmpty = woodSelectorUnlocked && count <= 0;
                         const unavailable = !woodSelectorUnlocked || isEmpty;
 
+                        const sub = !woodSelectorUnlocked
+                          ? 'UNLOCKS AFTER 1 HOUR OF TENDING'
+                          : isEmpty
+                          ? `EMPTY · +1 LOG IN ${restockLeft}s`
+                          : `${prof.trait} · [${count}/${prof.pileCapacity}]${
+                              count < prof.pileCapacity ? ` · +1 IN ${restockLeft}s` : ' · FULL'
+                            }`;
+
                         return (
-                          <button
+                          <IconTileButton
                             key={key}
-                            type="button"
-                            disabled={unavailable}
+                            tooltipTitle={prof.label}
+                            tooltipSub={sub}
+                            active={active}
+                            unavailable={unavailable}
+                            badge={woodSelectorUnlocked ? count : null}
+                            ariaPressed={active}
                             onClick={() => onSelectWood(key)}
-                            aria-pressed={active}
-                            title={
-                              !woodSelectorUnlocked
-                                ? 'Unlocks after 1 hour of hearth tending'
-                                : isEmpty
-                                ? `${prof.label} pile empty — restocks +1 log in ${restockLeft}s`
-                                : `${prof.label}: ${prof.trait} (${count}/${prof.pileCapacity} in pile${
-                                    count < prof.pileCapacity ? `, +1 in ${restockLeft}s` : ', FULL'
-                                  })`
-                            }
-                            className={`${
-                              active
-                                ? 'wb-btn-active'
-                                : unavailable
-                                ? 'wb-btn-unavailable cursor-crossed-axes'
-                                : 'wb-btn cursor-pointer'
-                            } px-2.5 py-1.5 text-[10px] flex items-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#ffd166]`}
                           >
-                            {unavailable && <CrossedAxesIcon />}
-                            <span>{prof.label}</span>
-                            {!woodSelectorUnlocked ? (
-                              <span className="font-pixel-readout text-sm leading-none text-[#a38e83]">
-                                (1H)
-                              </span>
-                            ) : (
-                              <>
-                                <span
-                                  className={`font-pixel-readout text-sm leading-none ${
-                                    active
-                                      ? 'text-[#160a05]'
-                                      : isEmpty
-                                      ? 'text-[#ff8a70]'
-                                      : 'text-[#ffd166]'
-                                  }`}
-                                >
-                                  [{count}/{prof.pileCapacity}]
-                                </span>
-                                <span
-                                  className={`font-pixel-readout text-sm leading-none ${
-                                    active ? 'text-[#2b1507]' : 'text-[#c7afa0]'
-                                  }`}
-                                >
-                                  {count < prof.pileCapacity ? `+1 ${restockLeft}s` : prof.trait}
-                                </span>
-                              </>
-                            )}
-                          </button>
+                            <WoodIcon choice={key} />
+                          </IconTileButton>
                         );
                       })}
 
@@ -510,57 +670,27 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         );
                         const isEmpty = xmasCoalUnlocked && count <= 0;
                         const unavailable = !xmasCoalUnlocked || isEmpty;
+                        const sub = !xmasCoalUnlocked
+                          ? 'NOV 12–JAN 23 HOLIDAY SEASON · SANTA DROPS COAL'
+                          : isEmpty
+                          ? `EMPTY · +1 CHUNK IN ${restockLeft}s`
+                          : `${prof.trait} · [${count}/${prof.pileCapacity}]${
+                              count < prof.pileCapacity ? ` · +1 IN ${restockLeft}s` : ' · FULL'
+                            }`;
 
                         return (
-                          <button
-                            type="button"
-                            disabled={unavailable}
+                          <IconTileButton
+                            tooltipTitle="XMAS COAL"
+                            tooltipSub={sub}
+                            active={active}
+                            amber={xmasCoalUnlocked && !unavailable}
+                            unavailable={unavailable}
+                            badge={xmasCoalUnlocked ? count : null}
+                            ariaPressed={active}
                             onClick={() => onSelectWood('coal')}
-                            aria-pressed={active}
-                            title={
-                              !xmasCoalUnlocked
-                                ? 'Play on Christmas Day (Dec 25) to unlock Coal pile'
-                                : isEmpty
-                                ? `Coal pile empty — restocks +1 chunk in ${restockLeft}s`
-                                : `Christmas Coal: ${prof.trait} (${count}/${prof.pileCapacity} in pile)`
-                            }
-                            className={`${
-                              active
-                                ? 'wb-btn-active'
-                                : unavailable
-                                ? 'wb-btn-unavailable cursor-crossed-axes'
-                                : 'wb-btn-amber cursor-pointer'
-                            } px-2.5 py-1.5 text-[10px] flex items-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#ffd166]`}
                           >
-                            {unavailable && <CrossedAxesIcon />}
-                            <span>XMAS COAL</span>
-                            {!xmasCoalUnlocked ? (
-                              <span className="font-pixel-readout text-sm leading-none text-[#a38e83]">
-                                (DEC 25)
-                              </span>
-                            ) : (
-                              <>
-                                <span
-                                  className={`font-pixel-readout text-sm leading-none ${
-                                    active
-                                      ? 'text-[#160a05]'
-                                      : isEmpty
-                                      ? 'text-[#ff8a70]'
-                                      : 'text-[#160a05]'
-                                  }`}
-                                >
-                                  [{count}/{prof.pileCapacity}]
-                                </span>
-                                <span
-                                  className={`font-pixel-readout text-sm leading-none ${
-                                    active ? 'text-[#2b1507]' : isEmpty ? 'text-[#c7afa0]' : 'text-[#2b1507]'
-                                  }`}
-                                >
-                                  {count < prof.pileCapacity ? `+1 ${restockLeft}s` : prof.trait}
-                                </span>
-                              </>
-                            )}
-                          </button>
+                            <WoodIcon choice="coal" />
+                          </IconTileButton>
                         );
                       })()}
                     </div>
@@ -578,33 +708,30 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         const careLeft = isBurned
                           ? Math.max(1, Math.ceil(respawnAt - progression.careScore))
                           : 0;
+                        const isStorageDecor =
+                          item.id === 'stocking_left' || item.id === 'stocking_right';
+                        const sub = isBurned
+                          ? `ASH · RESPAWNS IN ${careLeft} CARE (5x)`
+                          : isStorageDecor
+                          ? `${active ? 'ON HEARTH' : 'HIDDEN'} · STORES EXTRA ITEMS (${
+                              stockingSeason ? 'NOV 12–JAN 23' : 'BURLAP SACK'
+                            })`
+                          : active
+                          ? 'ON HEARTH · CLICK TO REMOVE'
+                          : 'OFF HEARTH · CLICK TO PLACE';
+
                         return (
-                          <button
+                          <IconTileButton
                             key={item.id}
-                            type="button"
-                            disabled={isBurned}
+                            tooltipTitle={item.label}
+                            tooltipSub={sub}
+                            active={active}
+                            unavailable={isBurned}
+                            ariaPressed={active}
                             onClick={() => onToggleDecor(item.id)}
-                            aria-pressed={active}
-                            title={
-                              isBurned
-                                ? `Burned to ash! Takes 5x longer (${careLeft} more care) to respawn.`
-                                : `Toggle ${item.label}`
-                            }
-                            className={`${
-                              isBurned
-                                ? 'wb-btn-unavailable cursor-crossed-axes text-[#ff8a70]'
-                                : active
-                                ? 'wb-btn-active cursor-pointer'
-                                : 'wb-btn cursor-pointer'
-                            } px-2.5 py-1.5 text-[10px] flex items-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#ffd166]`}
                           >
-                            {isBurned && <CrossedAxesIcon />}
-                            <span>
-                              {isBurned
-                                ? `ASH // ${item.label} (5x: ${careLeft} CARE)`
-                                : `${active ? '[*] ' : '[ ] '}${item.label}`}
-                            </span>
-                          </button>
+                            <DecorIcon id={item.id} />
+                          </IconTileButton>
                         );
                       })}
                     </div>
@@ -625,42 +752,132 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                 {openDrawer === 'kindling' && (
                   <div className="flex flex-wrap items-center gap-2">
                     {paperOptions.map((item) => (
-                      <button
+                      <IconTileButton
                         key={item.kind}
-                        type="button"
+                        tooltipTitle={`TOSS ${item.label}`}
+                        tooltipSub={item.hint}
                         onClick={() => onTossPaper(item.kind)}
-                        className="wb-btn px-3 py-1.5 text-[10px] flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#ffd166]"
                       >
-                        <span className="text-[#ffd166]">TOSS</span>
-                        <span>{item.label}</span>
-                        <span className="font-pixel-readout text-sm leading-none text-[#c7afa0]">
-                          ({item.hint})
-                        </span>
-                      </button>
+                        <PaperIcon kind={item.kind} />
+                      </IconTileButton>
                     ))}
                   </div>
                 )}
 
                 {openDrawer === 'stick' && (
                   <div className="flex flex-col gap-2">
+                    {/* Matched Icon Tool Row with Tooltips (out-of-stock stick items are hidden) */}
                     <div className="flex flex-wrap items-center gap-2">
                       {stickOptions.map((item) => {
                         const active = stickTool === item.tool;
+                        const consumable = isConsumableTool(item.tool);
+                        const totalCount = isConsumableTool(item.tool)
+                          ? (toolStock[item.tool] || 0) + (sackStorage[item.tool] || 0)
+                          : null;
+                        const fromBagOnly =
+                          isConsumableTool(item.tool) &&
+                          (toolStock[item.tool] || 0) <= 0 &&
+                          (sackStorage[item.tool] || 0) > 0;
+
+                        const title = consumable
+                          ? `${STICK_LABELS[item.tool]} (${totalCount})`
+                          : STICK_LABELS[item.tool];
+
+                        const sub = fromBagOnly
+                          ? `IN ${storageContainerName} · CLICK TO PULL & EQUIP`
+                          : STICK_HINTS[item.tool];
+
                         return (
-                          <button
+                          <IconTileButton
                             key={item.tool}
-                            type="button"
+                            tooltipTitle={title}
+                            tooltipSub={sub}
+                            active={active}
+                            badge={consumable ? totalCount : null}
+                            ariaPressed={active}
                             onClick={() => onSelectStickTool(item.tool)}
-                            aria-pressed={active}
-                            className={`${
-                              active ? 'wb-btn-active' : 'wb-btn'
-                            } px-2.5 py-1.5 text-[10px] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#ffd166]`}
                           >
-                            {item.label}
-                          </button>
+                            <ToolIcon tool={item.tool} active={active} />
+                          </IconTileButton>
                         );
                       })}
                     </div>
+
+                    {/* Seasonal Storage Bar: Xmas Stockings (Nov 12 – Jan 23) or Burlap Bags (strictly 4 per bag, up to 16 bags!) */}
+                    <div className="wb-inset flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StorageContainerIcon
+                          variant="left"
+                          filledSegments={
+                            totalSackStored === 0
+                              ? 0
+                              : maxBagCapacity <= 4
+                              ? Math.min(4, totalSackStored)
+                              : Math.min(4, Math.max(1, Math.ceil((totalSackStored / maxBagCapacity) * 4)))
+                          }
+                          className="w-5 h-5 shrink-0"
+                        />
+                        <span className="font-pixel text-[9px] text-[#ffd166] whitespace-nowrap">
+                          {storageContainerName} [{totalSackStored}/{maxBagCapacity} · {activeBagCount}/{MAX_HEARTH_BAGS}{' '}
+                          {stockingSeason ? 'STOCKINGS' : 'BAGS'}]
+                        </span>
+                        <span
+                          className={`font-pixel text-[9px] whitespace-nowrap px-1.5 py-0.5 border ${
+                            bagsExpandedUnlocked
+                              ? 'text-[#a8ff8c] border-[#426b36] bg-[#192817]'
+                              : 'text-[#ffe082] border-[#664b2a] bg-[#2a1d14]'
+                          }`}
+                        >
+                          {bagsExpandedUnlocked
+                            ? `SMILES: ${smileCount} · SLOTS 3–16 OPEN`
+                            : `SMILES: ${smileCount}/${SMILES_TO_UNLOCK_EXTRA_BAGS} -> SLOTS 3–16`}
+                        </span>
+                      </div>
+
+                      {totalSackStored === 0 ? (
+                        <span className="font-pixel-readout text-sm leading-none text-[#c7afa0]">
+                          {bagsExpandedUnlocked
+                            ? `4 PER ${stockingSeason ? 'STOCKING' : 'BAG'} · CATCH DUBBI DROPS TO HANG UP TO 16!`
+                            : `EARN 20 SMILES TO UNLOCK ${stockingSeason ? 'STOCKING' : 'BAG'} SLOTS 3–16`}
+                        </span>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {CONSUMABLE_TOOL_IDS.filter((id) => sackStorage[id] > 0).map((id) => (
+                            <IconTileButton
+                              key={id}
+                              tooltipTitle={`TAKE ${STICK_LABELS[id]}`}
+                              tooltipSub={`${sackStorage[id]} IN ${storageContainerName} · CLICK TO EQUIP`}
+                              badge={sackStorage[id]}
+                              onClick={() => onRetrieveFromSack(id)}
+                            >
+                              <ToolIcon tool={id} />
+                            </IconTileButton>
+                          ))}
+                          {sackStorage.coal > 0 && (
+                            <IconTileButton
+                              tooltipTitle="TOSS BAGGED COAL"
+                              tooltipSub={`${sackStorage.coal} IN ${storageContainerName} · SLOW · VERY HOT · DIM`}
+                              amber
+                              badge={sackStorage.coal}
+                              onClick={onTossBagCoal}
+                            >
+                              <WoodIcon choice="coal" />
+                            </IconTileButton>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {stickTool === 'pointy_stick' && (
+                      <div className="wb-inset flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5">
+                        <span className="font-pixel text-[10px] text-[#ffd166] whitespace-nowrap">
+                          POINTY STICK
+                        </span>
+                        <span className="font-pixel-readout text-base leading-none text-[#f4eadb]">
+                          PICK UP FALLEN DROPS (&lt;20s) &amp; DROP IN {storageContainerName} TO RESTOCK STICKS
+                        </span>
+                      </div>
+                    )}
 
                     {stickTool === 'monkey_hand' && (
                       <div className="wb-inset flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5">
@@ -673,7 +890,9 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       </div>
                     )}
 
-                    {stickTool !== 'poker' && stickTool !== 'monkey_hand' && (
+                    {stickTool !== 'poker' &&
+                      stickTool !== 'pointy_stick' &&
+                      stickTool !== 'monkey_hand' && (
                       <div className="wb-inset flex flex-wrap items-center justify-between gap-3 px-2.5 py-1.5">
                         <div className="flex items-center gap-2.5">
                           <span className="font-pixel text-[10px] text-[#ffd166] whitespace-nowrap">
@@ -703,19 +922,74 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         <div className="flex items-center gap-2">
                           <span className="font-pixel-readout text-sm text-[#c7afa0] whitespace-nowrap">
                             {stickTool === 'one_ring'
-                              ? 'DRAWS ALL HEAT & DARKENS ROOM'
+                              ? 'BURNS UP IF OVERHEATED · GOBLIN 1/10'
+                              : isConsumableTool(stickTool)
+                              ? 'BURNED ITEMS REPLENISH VIA DROPS'
                               : 'HOLD IN FLAMES'}
                           </span>
-                          <button
-                            type="button"
-                            onClick={onResetStickRoast}
-                            className="wb-btn px-2 py-0.5 text-[10px] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#ffd166]"
-                          >
-                            FRESH
-                          </button>
+                          {isConsumableTool(stickTool) && toolStock[stickTool] > 0 && (
+                            <button
+                              type="button"
+                              disabled={totalSackStored >= maxBagCapacity}
+                              onClick={() => onStashToSack(stickTool)}
+                              title={
+                                totalSackStored >= maxBagCapacity
+                                  ? `${storageContainerName} full (${totalSackStored}/${maxBagCapacity}) — hang more bags!`
+                                  : `Store 1 ${STICK_LABELS[stickTool]} in ${storageContainerName}`
+                              }
+                              className={`${
+                                totalSackStored >= maxBagCapacity
+                                  ? 'wb-btn-unavailable cursor-crossed-axes opacity-70'
+                                  : 'wb-btn cursor-pointer'
+                              } px-2 py-0.5 text-[10px] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#ffd166]`}
+                            >
+                              {totalSackStored >= maxBagCapacity ? 'FULL' : 'STASH'}
+                            </button>
+                          )}
                         </div>
                       </div>
                     )}
+
+                    {(() => {
+                      const todayKey = getLocalDateKey();
+                      const pinnedIds = VISITOR_IDS.filter((id) => Boolean(pinnedVisitors[id]));
+                      const burnedIds = VISITOR_IDS.filter((id) => burnedVisitorsByDate[id] === todayKey);
+                      if (pinnedIds.length === 0 && burnedIds.length === 0) return null;
+                      return (
+                        <div className="wb-inset flex flex-wrap items-center gap-x-4 gap-y-1 px-2.5 py-1.5">
+                          {pinnedIds.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-pixel text-[9px] text-[#ffd166] whitespace-nowrap">
+                                PINNED:
+                              </span>
+                              {pinnedIds.map((id) => (
+                                <span
+                                  key={id}
+                                  className="font-pixel-readout text-sm leading-none text-[#f4eadb] bg-[#2f1f24] px-1.5 py-0.5 border border-[#5f474d]"
+                                >
+                                  {VISITOR_CATALOG[id].name}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {burnedIds.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-pixel text-[9px] text-[#ff8a70] whitespace-nowrap">
+                                BURNED (TOMORROW):
+                              </span>
+                              {burnedIds.map((id) => (
+                                <span
+                                  key={id}
+                                  className="font-pixel-readout text-sm leading-none text-[#ff9f87] bg-[#2a1719] px-1.5 py-0.5 border border-[#5f3530]"
+                                >
+                                  {VISITOR_CATALOG[id].name}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 
@@ -725,37 +999,30 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       {magicOptions.map((item) => {
                         const active = magicTheme === item.theme;
                         return (
-                          <button
+                          <IconTileButton
                             key={item.theme}
-                            type="button"
+                            tooltipTitle={item.label}
+                            tooltipSub={active ? 'ACTIVE FLAME PALETTE' : 'CLICK TO ENCHANT FIRE'}
+                            active={active}
+                            ariaPressed={active}
                             onClick={() => onSelectMagicTheme(item.theme)}
-                            aria-pressed={active}
-                            className={`${
-                              active ? 'wb-btn-active' : 'wb-btn'
-                            } px-2.5 py-1.5 text-[10px] flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#ffd166]`}
                           >
-                            <span
-                              className="inline-block w-2.5 h-2.5 border border-[#0b0608] shrink-0"
-                              style={{ background: THEME_SWATCH[item.theme] }}
-                              aria-hidden="true"
-                            />
-                            <span>{item.label}</span>
-                          </button>
+                            <MagicFireIcon theme={item.theme} />
+                          </IconTileButton>
                         );
                       })}
                     </div>
 
                     {sparklesUnlocked && (
-                      <button
-                        type="button"
+                      <IconTileButton
+                        tooltipTitle={`SPARKLES: ${sparklesEnabled ? 'ON' : 'OFF'}`}
+                        tooltipSub="TOGGLE ENCHANTED FIRE SPARKLES"
+                        active={sparklesEnabled}
+                        ariaPressed={sparklesEnabled}
                         onClick={onToggleSparkles}
-                        aria-pressed={sparklesEnabled}
-                        className={`${
-                          sparklesEnabled ? 'wb-btn-active' : 'wb-btn'
-                        } px-2.5 py-1.5 text-[10px] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#ffd166]`}
                       >
-                        SPARKLES: {sparklesEnabled ? 'ON' : 'OFF'}
-                      </button>
+                        <SparklesIcon active={sparklesEnabled} />
+                      </IconTileButton>
                     )}
                   </div>
                 )}
@@ -773,7 +1040,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
             <div className="wb-titlebar flex flex-wrap items-center justify-between gap-2 px-2.5 py-1">
               <div className="flex items-center gap-2">
                 <span className="font-pixel text-[10px] tracking-wider text-[#f4eadb] whitespace-nowrap">
-                  HEARTHLIGHT.WB
+                  FEU FOLLET.WB
                 </span>
                 {stickTool !== 'poker' && (
                   <button

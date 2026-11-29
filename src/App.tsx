@@ -6,27 +6,45 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FireplaceCanvas, FireplaceCanvasHandle } from './components/FireplaceCanvas';
 import { ControlDock } from './components/ControlDock';
+import { ToolRack } from './components/ToolRack';
 import { FireplaceAudioEngine } from './fireplace/audioEngine';
 import { FireStats } from './fireplace/fireSimulation';
 import {
+  BagStorage,
+  BurnedVisitorsMap,
   computeProgression,
+  ConsumableStock,
+  ConsumableToolId,
   DecorItemId,
   DecorOffsets,
   DecorRespawnMap,
+  FlameTechniqueId,
   getBurnedDecorRespawnCost,
   getInitialUnlockedPileCount,
+  getLocalDateKey,
   HearthDecorState,
-  isChristmasDay,
+  isConsumableTool,
+  isStockingSeason,
+  ITEMS_PER_BAG,
   loadSavedProgress,
   MagicFireTheme,
+  MAX_EXTRA_BAGS,
   PaperKind,
+  PinnedVisitorsMap,
+  REGULAR_CONSUMABLE_IDS,
   REGULAR_WOOD_TYPE_IDS,
   SavedProgress,
   saveProgress,
+  SmileFoodId,
+  SMILES_TO_UNLOCK_EXTRA_BAGS,
+  STARTING_STOCK_PER_ITEM,
   StickToolKind,
+  STORABLE_ITEM_IDS,
+  StorableItemId,
   UNLOCK_CATALOG,
   UnlockCategory,
   UnlockDefinition,
+  VisitorId,
   WOOD_PROFILES,
   WOOD_SELECTOR_UNLOCK_SEC,
   WOOD_TYPE_IDS,
@@ -34,6 +52,7 @@ import {
   WoodPileStock,
   WoodRestockProgress,
 } from './fireplace/progression';
+import { FLAME_TECHNIQUE_IDS } from './fireplace/proceduralFlames';
 
 function buildInitialDecorState(
   unlockedIds: string[],
@@ -108,7 +127,7 @@ export default function App() {
   // Persisted progression, wood piles, and individual decor state
   const [playTimeSec, setPlayTimeSec] = useState<number>(initialSave.playTimeSec);
   const [xmasCoalUnlocked, setXmasCoalUnlocked] = useState<boolean>(
-    () => initialSave.xmasCoalUnlocked || isChristmasDay()
+    () => initialSave.xmasCoalUnlocked || isStockingSeason()
   );
   const [selectedWood, setSelectedWood] = useState<WoodChoice>(initialSave.selectedWood);
   const [woodPiles, setWoodPiles] = useState<WoodPileState>(() => ({
@@ -128,10 +147,28 @@ export default function App() {
     )
   );
   const [magicTheme, setMagicTheme] = useState<MagicFireTheme>(initialSave.magicTheme);
+  const [flameTechnique, setFlameTechnique] = useState<FlameTechniqueId>(
+    initialSave.flameTechnique
+  );
   const [sparklesEnabled, setSparklesEnabled] = useState<boolean>(initialSave.sparklesEnabled);
+  const [lastVisitorSpawnMs, setLastVisitorSpawnMs] = useState<number>(initialSave.lastVisitorSpawnMs);
+  const [pinnedVisitors, setPinnedVisitors] = useState<PinnedVisitorsMap>(initialSave.pinnedVisitors);
+  const [burnedVisitorsByDate, setBurnedVisitorsByDate] = useState<BurnedVisitorsMap>(
+    initialSave.burnedVisitorsByDate
+  );
   const [stickTool, setStickTool] = useState<StickToolKind>('poker');
+  const [toolRackOpen, setToolRackOpen] = useState<boolean>(false);
+  const [toolStock, setToolStock] = useState<ConsumableStock>(initialSave.toolStock);
+  const [sackStorage, setSackStorage] = useState<BagStorage>(initialSave.sackStorage);
+  const [seededConsumables, setSeededConsumables] = useState<
+    Partial<Record<ConsumableToolId, boolean>>
+  >(initialSave.seededConsumables);
+  const [everFoundOneRing, setEverFoundOneRing] = useState<boolean>(initialSave.everFoundOneRing);
+  const [extraBags, setExtraBags] = useState<number>(initialSave.extraBags);
+  const [smileCount, setSmileCount] = useState<number>(initialSave.smileCount);
   const [openDrawer, setOpenDrawer] = useState<UnlockCategory | null>(null);
   const [unseenCategories, setUnseenCategories] = useState<Record<UnlockCategory, boolean>>({
+    flame: false,
     wood: false,
     decor: false,
     kindling: false,
@@ -152,14 +189,21 @@ export default function App() {
   const lastSavedCareRef = useRef<number>(initialSave.careScore);
   const lastSavedPlaySecRef = useRef<number>(initialSave.playTimeSec);
   const woodUnlockedRef = useRef<boolean>(initialSave.playTimeSec >= WOOD_SELECTOR_UNLOCK_SEC);
-  const xmasCoalUnlockedRef = useRef<boolean>(initialSave.xmasCoalUnlocked || isChristmasDay());
+  const xmasCoalUnlockedRef = useRef<boolean>(initialSave.xmasCoalUnlocked || isStockingSeason());
+  const seededConsumablesRef = useRef<Partial<Record<ConsumableToolId, boolean>>>(
+    initialSave.seededConsumables
+  );
+  const toolStockRef = useRef<ConsumableStock>(initialSave.toolStock);
+  const sackStorageRef = useRef<BagStorage>(initialSave.sackStorage);
+  const extraBagsRef = useRef<number>(initialSave.extraBags);
+  const smileCountRef = useRef<number>(initialSave.smileCount);
 
   const saveSnapshotRef = useRef<SavedProgress>({
     v: 2,
     careScore: initialSave.careScore,
     playTimeSec: initialSave.playTimeSec,
     selectedWood: initialSave.selectedWood,
-    xmasCoalUnlocked: initialSave.xmasCoalUnlocked || isChristmasDay(),
+    xmasCoalUnlocked: initialSave.xmasCoalUnlocked || isStockingSeason(),
     woodStock: initialSave.woodStock,
     woodRestockSec: initialSave.woodRestockSec,
     savedAtMs: Date.now(),
@@ -168,11 +212,26 @@ export default function App() {
     decorState,
     decorOffsets,
     decorRespawnAtCare,
+    lastVisitorSpawnMs: initialSave.lastVisitorSpawnMs,
+    pinnedVisitors: initialSave.pinnedVisitors,
+    burnedVisitorsByDate: initialSave.burnedVisitorsByDate,
+    toolStock: initialSave.toolStock,
+    sackStorage: initialSave.sackStorage,
+    seededConsumables: initialSave.seededConsumables,
+    everFoundOneRing: initialSave.everFoundOneRing,
+    extraBags: initialSave.extraBags,
+    smileCount: initialSave.smileCount,
+    flameTechnique: initialSave.flameTechnique,
   });
 
   openDrawerRef.current = openDrawer;
   woodUnlockedRef.current = playTimeSec >= WOOD_SELECTOR_UNLOCK_SEC;
   xmasCoalUnlockedRef.current = xmasCoalUnlocked;
+  seededConsumablesRef.current = seededConsumables;
+  toolStockRef.current = toolStock;
+  sackStorageRef.current = sackStorage;
+  extraBagsRef.current = extraBags;
+  smileCountRef.current = smileCount;
   saveSnapshotRef.current = {
     v: 2,
     careScore: stats.careScore,
@@ -187,6 +246,16 @@ export default function App() {
     decorState,
     decorOffsets,
     decorRespawnAtCare,
+    lastVisitorSpawnMs,
+    pinnedVisitors,
+    burnedVisitorsByDate,
+    toolStock,
+    sackStorage,
+    seededConsumables,
+    everFoundOneRing,
+    extraBags,
+    smileCount,
+    flameTechnique,
   };
 
   const persistNow = useCallback((override?: Partial<SavedProgress>) => {
@@ -246,7 +315,7 @@ export default function App() {
         return next;
       });
 
-      if (isChristmasDay() && !xmasCoalUnlockedRef.current) {
+      if (isStockingSeason() && !xmasCoalUnlockedRef.current) {
         justUnlockedCoal = true;
         xmasCoalUnlockedRef.current = true;
         setXmasCoalUnlocked(true);
@@ -298,7 +367,7 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [audioEngine, persistNow]);
 
-  // Persist meaningful UI preference & stock changes cleanly
+  // Persist meaningful UI preference, stock, and visitor changes cleanly
   useEffect(() => {
     persistNow();
   }, [
@@ -310,6 +379,16 @@ export default function App() {
     decorOffsets,
     decorRespawnAtCare,
     xmasCoalUnlocked,
+    lastVisitorSpawnMs,
+    pinnedVisitors,
+    burnedVisitorsByDate,
+    toolStock,
+    sackStorage,
+    seededConsumables,
+    everFoundOneRing,
+    extraBags,
+    smileCount,
+    flameTechnique,
     persistNow,
   ]);
 
@@ -392,6 +471,39 @@ export default function App() {
         const next = { ...prev };
         for (const item of decorUnlocks) {
           next[item.decorId] = true;
+        }
+        return next;
+      });
+    }
+
+    // Grant starting stock of each newly unlocked consumable stick ONCE (never re-granted after burning)
+    const STICK_UNLOCK_TO_CONSUMABLE: Partial<Record<string, ConsumableToolId>> = {
+      stick_marshmallow: 'marshmallow',
+      stick_wiener: 'wiener',
+      stick_smores: 'smores',
+      stick_chestnut: 'chestnut',
+      stick_apple: 'apple',
+      stick_bannock: 'bannock',
+      stick_rat: 'rat',
+      stick_voodoo: 'voodoo',
+    };
+    const toSeed: ConsumableToolId[] = [];
+    for (const item of newlyUnlocked) {
+      const kind = STICK_UNLOCK_TO_CONSUMABLE[item.id];
+      if (kind && !seededConsumablesRef.current[kind]) {
+        toSeed.push(kind);
+      }
+    }
+    if (toSeed.length > 0) {
+      setSeededConsumables((prev) => {
+        const next = { ...prev };
+        for (const kind of toSeed) next[kind] = true;
+        return next;
+      });
+      setToolStock((prev) => {
+        const next = { ...prev };
+        for (const kind of toSeed) {
+          next[kind] = Math.max(STARTING_STOCK_PER_ITEM, next[kind]);
         }
         return next;
       });
@@ -635,6 +747,28 @@ export default function App() {
     scheduleAutoHide();
   }, [audioEngine, scheduleAutoHide]);
 
+  const handleVisitorSpawned = useCallback((ts: number) => {
+    setLastVisitorSpawnMs(ts);
+  }, []);
+
+  const handlePinnedVisitorsChange = useCallback((pinned: PinnedVisitorsMap) => {
+    setPinnedVisitors(pinned);
+  }, []);
+
+  const handleVisitorBurned = useCallback((id: VisitorId) => {
+    const today = getLocalDateKey();
+    setBurnedVisitorsByDate((prev) => ({
+      ...prev,
+      [id]: today,
+    }));
+    setPinnedVisitors((prev) => {
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }, []);
+
   const handleTossPaper = useCallback(
     (kind: PaperKind) => {
       void ensureAudioUnlockedOnFirstGesture();
@@ -644,27 +778,283 @@ export default function App() {
     [ensureAudioUnlockedOnFirstGesture, scheduleAutoHide]
   );
 
-  const handleSelectStickTool = useCallback(
-    (tool: StickToolKind) => {
-      void ensureAudioUnlockedOnFirstGesture();
-      audioEngine.playUiTick();
-      setStickTool(tool);
-      scheduleAutoHide();
-    },
-    [audioEngine, ensureAudioUnlockedOnFirstGesture, scheduleAutoHide]
+  const handleToggleToolRack = useCallback(() => {
+    setToolRackOpen((prev) => {
+      const next = !prev;
+      void ensureAudioUnlockedOnFirstGesture().then(() => {
+        audioEngine.playRackSlide(next);
+      });
+      return next;
+    });
+    scheduleAutoHide();
+  }, [audioEngine, ensureAudioUnlockedOnFirstGesture, scheduleAutoHide]);
+
+  const activeBagCount =
+    (decorState.stocking_left ? 1 : 0) + (decorState.stocking_right ? 1 : 0) + extraBags;
+  const maxBagCapacity = activeBagCount * ITEMS_PER_BAG;
+
+  const sackItemCount = useMemo(
+    () => STORABLE_ITEM_IDS.reduce((sum, id) => sum + (sackStorage[id] || 0), 0),
+    [sackStorage]
   );
 
-  const handleResetStickRoast = useCallback(() => {
-    audioEngine.playUiTick();
-    canvasHandleRef.current?.resetStickRoast();
+  const handleSelectStickTool = useCallback(
+    (tool: StickToolKind) => {
+      if (isConsumableTool(tool)) {
+        const onStick = toolStock[tool] || 0;
+        const inBag = sackStorage[tool] || 0;
+        if (onStick <= 0 && inBag <= 0) {
+          return;
+        }
+        // Automatically pull 1 item from bag/stocking onto the stick if stick is empty!
+        if (onStick <= 0 && inBag > 0) {
+          setSackStorage((prev) => ({
+            ...prev,
+            [tool]: Math.max(0, (prev[tool] || 0) - 1),
+          }));
+          setToolStock((prev) => ({
+            ...prev,
+            [tool]: (prev[tool] || 0) + 1,
+          }));
+        }
+      }
+      setStickTool(tool);
+      scheduleAutoHide();
+      void ensureAudioUnlockedOnFirstGesture().then(() => {
+        audioEngine.playToolEquip(tool);
+      });
+    },
+    [audioEngine, ensureAudioUnlockedOnFirstGesture, sackStorage, scheduleAutoHide, toolStock]
+  );
+
+  const handleToolBurned = useCallback((tool: ConsumableToolId) => {
+    const remainingOnStick = Math.max(0, (toolStockRef.current[tool] || 0) - 1);
+    if (remainingOnStick === 0 && (sackStorageRef.current[tool] || 0) > 0) {
+      setSackStorage((prev) => ({
+        ...prev,
+        [tool]: Math.max(0, (prev[tool] || 0) - 1),
+      }));
+      setToolStock((prev) => ({ ...prev, [tool]: 1 }));
+    } else {
+      setToolStock((prev) => ({
+        ...prev,
+        [tool]: Math.max(0, (prev[tool] || 0) - 1),
+      }));
+      if (remainingOnStick === 0) {
+        setStickTool((cur) => (cur === tool ? 'poker' : cur));
+      }
+    }
+  }, []);
+
+  // Pulling back a perfectly cooked smile food earns +1 smile (20 unlocks bags 3-16) and consumes 1 item!
+  const handlePerfectCook = useCallback(
+    (food: SmileFoodId) => {
+      const prevSmiles = smileCountRef.current;
+      const nextSmiles = prevSmiles + 1;
+      smileCountRef.current = nextSmiles;
+      setSmileCount(nextSmiles);
+
+      if (prevSmiles < SMILES_TO_UNLOCK_EXTRA_BAGS && nextSmiles >= SMILES_TO_UNLOCK_EXTRA_BAGS) {
+        audioEngine.playUnlockFanfare();
+        setRecentUnlock({
+          id: 'bags_3_16_unlocked',
+          careRequired: 0,
+          category: 'stick',
+          label: 'Bags & Stockings 3–16 Unlocked!',
+          shortLabel: 'BAGS 3–16',
+          description:
+            '20 smiles earned! Catch Dubbi house-elf drops to hang up to 16 hearth bags (64 items).',
+        });
+        setControlsVisible(true);
+        setUnseenCategories((u) => (openDrawerRef.current === 'stick' ? u : { ...u, stick: true }));
+        if (toastTimerRef.current !== null) {
+          window.clearTimeout(toastTimerRef.current);
+        }
+        toastTimerRef.current = window.setTimeout(() => {
+          setRecentUnlock(null);
+        }, 8000);
+      }
+
+      // Consume 1 of the perfectly roasted food item; auto-pull from bag if stocked
+      const remainingOnStick = Math.max(0, (toolStockRef.current[food] || 0) - 1);
+      if (remainingOnStick === 0 && (sackStorageRef.current[food] || 0) > 0) {
+        setSackStorage((prev) => ({
+          ...prev,
+          [food]: Math.max(0, (prev[food] || 0) - 1),
+        }));
+        setToolStock((prev) => ({ ...prev, [food]: 1 }));
+      } else {
+        setToolStock((prev) => ({
+          ...prev,
+          [food]: Math.max(0, (prev[food] || 0) - 1),
+        }));
+        if (remainingOnStick === 0) {
+          setStickTool((cur) => (cur === food ? 'poker' : cur));
+        }
+      }
+    },
+    [audioEngine]
+  );
+
+  const handleDropStashed = useCallback(
+    (kind: StorableItemId) => {
+      if (kind === 'coal') {
+        if (!xmasCoalUnlockedRef.current) {
+          xmasCoalUnlockedRef.current = true;
+          setXmasCoalUnlocked(true);
+        }
+        const curTotal = STORABLE_ITEM_IDS.reduce((s, id) => s + (sackStorageRef.current[id] || 0), 0);
+        if (curTotal < maxBagCapacity) {
+          setSackStorage((prev) => ({ ...prev, coal: (prev.coal || 0) + 1 }));
+        } else {
+          setWoodPiles((prev) => ({
+            ...prev,
+            stock: {
+              ...prev.stock,
+              coal: Math.min(WOOD_PROFILES.coal.pileCapacity, (prev.stock.coal || 0) + 1),
+            },
+          }));
+        }
+        return;
+      }
+
+      // Pointy sticks are restocked by adding drops to bags/stockings; extras beyond 1 are stored (4 per bag max)!
+      if ((toolStockRef.current[kind] || 0) <= 0) {
+        setToolStock((prev) => ({ ...prev, [kind]: (prev[kind] || 0) + 1 }));
+      } else {
+        setSackStorage((prev) => {
+          const curTotal = STORABLE_ITEM_IDS.reduce((s, id) => s + (prev[id] || 0), 0);
+          if (curTotal >= maxBagCapacity) return prev;
+          return { ...prev, [kind]: (prev[kind] || 0) + 1 };
+        });
+      }
+      if (kind === 'one_ring') {
+        setEverFoundOneRing(true);
+        audioEngine.playUnlockFanfare();
+        setUnseenCategories((u) => (openDrawerRef.current === 'stick' ? u : { ...u, stick: true }));
+      }
+    },
+    [audioEngine, maxBagCapacity]
+  );
+
+  // Santa 1-in-5 drop: bag of 16 coal fills 4 regular hearth bags with 4 coal each!
+  const handleCoalBundleStashed = useCallback(() => {
+    if (!xmasCoalUnlockedRef.current) {
+      xmasCoalUnlockedRef.current = true;
+      setXmasCoalUnlocked(true);
+      audioEngine.playUnlockFanfare();
+    }
+
+    const baseBags = (decorState.stocking_left ? 1 : 0) + (decorState.stocking_right ? 1 : 0);
+    const curExtra = extraBagsRef.current;
+    const curTotal = STORABLE_ITEM_IDS.reduce((s, id) => s + (sackStorageRef.current[id] || 0), 0);
+    const curCapacity = (baseBags + curExtra) * ITEMS_PER_BAG;
+    const freeSlots = Math.max(0, curCapacity - curTotal);
+
+    let nextExtra = curExtra;
+    if (freeSlots < 16 && smileCountRef.current >= SMILES_TO_UNLOCK_EXTRA_BAGS) {
+      const bagsNeeded = Math.min(4, Math.ceil((16 - freeSlots) / ITEMS_PER_BAG));
+      nextExtra = Math.min(MAX_EXTRA_BAGS, curExtra + bagsNeeded);
+      if (nextExtra !== curExtra) {
+        extraBagsRef.current = nextExtra;
+        setExtraBags(nextExtra);
+      }
+    }
+
+    const nextCapacity = (baseBags + nextExtra) * ITEMS_PER_BAG;
+    const coalForBags = Math.min(16, Math.max(0, nextCapacity - curTotal));
+    const coalOverflow = 16 - coalForBags;
+
+    if (coalForBags > 0) {
+      setSackStorage((prev) => ({
+        ...prev,
+        coal: (prev.coal || 0) + coalForBags,
+      }));
+    }
+    if (coalOverflow > 0) {
+      setWoodPiles((prev) => ({
+        ...prev,
+        stock: {
+          ...prev.stock,
+          coal: Math.min(WOOD_PROFILES.coal.pileCapacity, (prev.stock.coal || 0) + coalOverflow),
+        },
+      }));
+    }
+  }, [audioEngine, decorState.stocking_left, decorState.stocking_right]);
+
+  const handleBagHung = useCallback(() => {
+    if (smileCountRef.current < SMILES_TO_UNLOCK_EXTRA_BAGS) return;
+    setExtraBags((prev) => Math.min(MAX_EXTRA_BAGS, prev + 1));
+  }, []);
+
+  const handleTossBagCoal = useCallback(() => {
+    if ((sackStorageRef.current.coal || 0) <= 0) return;
+    void ensureAudioUnlockedOnFirstGesture();
+    setSackStorage((prev) => ({
+      ...prev,
+      coal: Math.max(0, (prev.coal || 0) - 1),
+    }));
+    canvasHandleRef.current?.tossCoal(1);
     scheduleAutoHide();
-  }, [audioEngine, scheduleAutoHide]);
+  }, [ensureAudioUnlockedOnFirstGesture, scheduleAutoHide]);
+
+  const handleRetrieveFromSack = useCallback(
+    (kind: ConsumableToolId) => {
+      if (sackStorage[kind] <= 0) return;
+      void ensureAudioUnlockedOnFirstGesture();
+      audioEngine.playSackStash(0);
+      setSackStorage((prev) => ({
+        ...prev,
+        [kind]: Math.max(0, (prev[kind] || 0) - 1),
+      }));
+      setToolStock((prev) => ({
+        ...prev,
+        [kind]: (prev[kind] || 0) + 1,
+      }));
+      setStickTool(kind);
+      scheduleAutoHide();
+    },
+    [audioEngine, ensureAudioUnlockedOnFirstGesture, sackStorage, scheduleAutoHide]
+  );
+
+  const handleStashToSack = useCallback(
+    (kind: ConsumableToolId) => {
+      if (toolStock[kind] <= 0) return;
+      const curTotal = STORABLE_ITEM_IDS.reduce((s, id) => s + (sackStorageRef.current[id] || 0), 0);
+      if (curTotal >= maxBagCapacity) return;
+      void ensureAudioUnlockedOnFirstGesture();
+      audioEngine.playSackStash(0);
+      setToolStock((prev) => {
+        const remaining = Math.max(0, (prev[kind] || 0) - 1);
+        if (remaining === 0) {
+          setStickTool((cur) => (cur === kind ? 'poker' : cur));
+        }
+        return { ...prev, [kind]: remaining };
+      });
+      setSackStorage((prev) => ({
+        ...prev,
+        [kind]: (prev[kind] || 0) + 1,
+      }));
+      scheduleAutoHide();
+    },
+    [audioEngine, ensureAudioUnlockedOnFirstGesture, maxBagCapacity, scheduleAutoHide, toolStock]
+  );
 
   const handleSelectMagicTheme = useCallback(
     (theme: MagicFireTheme) => {
       void ensureAudioUnlockedOnFirstGesture();
       audioEngine.playUiTick();
       setMagicTheme(theme);
+      scheduleAutoHide();
+    },
+    [audioEngine, ensureAudioUnlockedOnFirstGesture, scheduleAutoHide]
+  );
+
+  const handleSelectFlameTechnique = useCallback(
+    (technique: FlameTechniqueId) => {
+      void ensureAudioUnlockedOnFirstGesture();
+      audioEngine.playUiTick();
+      setFlameTechnique(technique);
       scheduleAutoHide();
     },
     [audioEngine, ensureAudioUnlockedOnFirstGesture, scheduleAutoHide]
@@ -716,6 +1106,11 @@ export default function App() {
       } else if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
         handleToggleFullscreen();
+      } else if (e.key === 'v' || e.key === 'V') {
+        e.preventDefault();
+        const curIdx = FLAME_TECHNIQUE_IDS.indexOf(flameTechnique);
+        const nextTech = FLAME_TECHNIQUE_IDS[(curIdx + 1) % FLAME_TECHNIQUE_IDS.length];
+        handleSelectFlameTechnique(nextTech);
       }
     };
 
@@ -728,6 +1123,8 @@ export default function App() {
     handleToggleSound,
     handleToggleHide,
     handleToggleFullscreen,
+    handleSelectFlameTechnique,
+    flameTechnique,
     speed,
   ]);
 
@@ -736,6 +1133,50 @@ export default function App() {
   const effectiveSimWood: WoodChoice =
     selectedWood !== 'mixed' && woodPiles.stock[selectedWood] > 0 ? selectedWood : 'mixed';
 
+  const unlockedRegularConsumables = useMemo(() => {
+    const unlocked = new Set(progression.unlockedIds);
+    const unlockKeyMap: Record<Exclude<ConsumableToolId, 'one_ring'>, string> = {
+      marshmallow: 'stick_marshmallow',
+      wiener: 'stick_wiener',
+      smores: 'stick_smores',
+      chestnut: 'stick_chestnut',
+      apple: 'stick_apple',
+      bannock: 'stick_bannock',
+      rat: 'stick_rat',
+      voodoo: 'stick_voodoo',
+    };
+    return REGULAR_CONSUMABLE_IDS.filter((id) => unlocked.has(unlockKeyMap[id]));
+  }, [progression.unlockedIds]);
+
+  const depletedRegularConsumables = useMemo(
+    () =>
+      unlockedRegularConsumables.filter(
+        (id) => (toolStock[id] || 0) + (sackStorage[id] || 0) <= 0
+      ),
+    [unlockedRegularConsumables, toolStock, sackStorage]
+  );
+
+  // Turn off unavailable things on a stick from the sliding Tool Rack if no stock on stick or in bags/stockings!
+  const availableTools = useMemo<StickToolKind[]>(() => {
+    const unlocked = new Set(progression.unlockedIds);
+    const hasStock = (id: ConsumableToolId) => (toolStock[id] || 0) + (sackStorage[id] || 0) > 0;
+    const ordered: Array<{ tool: StickToolKind; show: boolean }> = [
+      { tool: 'poker', show: true },
+      { tool: 'pointy_stick', show: true },
+      { tool: 'marshmallow', show: unlocked.has('stick_marshmallow') && hasStock('marshmallow') },
+      { tool: 'wiener', show: unlocked.has('stick_wiener') && hasStock('wiener') },
+      { tool: 'smores', show: unlocked.has('stick_smores') && hasStock('smores') },
+      { tool: 'chestnut', show: unlocked.has('stick_chestnut') && hasStock('chestnut') },
+      { tool: 'apple', show: unlocked.has('stick_apple') && hasStock('apple') },
+      { tool: 'bannock', show: unlocked.has('stick_bannock') && hasStock('bannock') },
+      { tool: 'rat', show: unlocked.has('stick_rat') && hasStock('rat') },
+      { tool: 'voodoo', show: unlocked.has('stick_voodoo') && hasStock('voodoo') },
+      { tool: 'monkey_hand', show: unlocked.has('stick_monkey_hand') },
+      { tool: 'one_ring', show: (everFoundOneRing || hasStock('one_ring')) && hasStock('one_ring') },
+    ];
+    return ordered.filter((entry) => entry.show).map((entry) => entry.tool);
+  }, [progression.unlockedIds, everFoundOneRing, toolStock, sackStorage]);
+
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#0b0708]">
       <FireplaceCanvas
@@ -743,20 +1184,50 @@ export default function App() {
         speed={speed}
         initialCareScore={initialSave.careScore}
         magicTheme={magicTheme}
+        flameTechnique={flameTechnique}
         sparklesEnabled={sparklesEnabled}
         selectedWood={effectiveSimWood}
         decorState={decorState}
         decorOffsets={decorOffsets}
         fireLit={fireLit}
         stickTool={stickTool}
+        toolStock={toolStock}
+        unlockedRegularConsumables={unlockedRegularConsumables}
+        depletedRegularConsumables={depletedRegularConsumables}
+        sackItemCount={sackItemCount}
+        extraBags={extraBags}
+        maxBagCapacity={maxBagCapacity}
+        smileCount={smileCount}
+        lastVisitorSpawnMs={lastVisitorSpawnMs}
+        pinnedVisitors={pinnedVisitors}
+        burnedVisitorsByDate={burnedVisitorsByDate}
         audioEngine={audioEngine}
         onStatsChange={setStats}
         onDecorOffsetsChange={setDecorOffsets}
         onDecorBurned={handleDecorBurned}
+        onVisitorSpawned={handleVisitorSpawned}
+        onPinnedVisitorsChange={handlePinnedVisitorsChange}
+        onVisitorBurned={handleVisitorBurned}
+        onToolBurned={handleToolBurned}
+        onPerfectCook={handlePerfectCook}
+        onDropStashed={handleDropStashed}
+        onCoalBundleStashed={handleCoalBundleStashed}
+        onBagHung={handleBagHung}
         onUserInteract={() => {
           void ensureAudioUnlockedOnFirstGesture();
           scheduleAutoHide();
         }}
+      />
+
+      <ToolRack
+        availableTools={availableTools}
+        activeTool={stickTool}
+        toolStock={toolStock}
+        sackStorage={sackStorage}
+        isOpen={toolRackOpen}
+        manuallyHidden={manuallyHidden}
+        onToggleOpen={handleToggleToolRack}
+        onSelectTool={handleSelectStickTool}
       />
 
       <ControlDock
@@ -782,8 +1253,17 @@ export default function App() {
         decorRespawnAtCare={decorRespawnAtCare}
         hasMovedDecor={hasMovedDecor}
         magicTheme={magicTheme}
+        flameTechnique={flameTechnique}
         sparklesEnabled={sparklesEnabled}
         stickTool={stickTool}
+        toolStock={toolStock}
+        sackStorage={sackStorage}
+        activeBagCount={activeBagCount}
+        maxBagCapacity={maxBagCapacity}
+        smileCount={smileCount}
+        everFoundOneRing={everFoundOneRing}
+        pinnedVisitors={pinnedVisitors}
+        burnedVisitorsByDate={burnedVisitorsByDate}
         openDrawer={openDrawer}
         unseenCategories={unseenCategories}
         recentUnlock={recentUnlock}
@@ -802,8 +1282,11 @@ export default function App() {
         onResetDecorPositions={handleResetDecorPositions}
         onTossPaper={handleTossPaper}
         onSelectStickTool={handleSelectStickTool}
-        onResetStickRoast={handleResetStickRoast}
+        onRetrieveFromSack={handleRetrieveFromSack}
+        onStashToSack={handleStashToSack}
+        onTossBagCoal={handleTossBagCoal}
         onSelectMagicTheme={handleSelectMagicTheme}
+        onSelectFlameTechnique={handleSelectFlameTechnique}
         onToggleSparkles={handleToggleSparkles}
         onDismissToast={handleDismissToast}
       />

@@ -13,7 +13,7 @@
  * Slides in smoothly on click/hold and retracts completely off-screen when unused.
  */
 
-import { StickToolKind } from './progression';
+import { isSmileFood, SmileFoodId, StickToolKind } from './progression';
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -43,15 +43,37 @@ export class IronFirePoker {
   private idleTimer = 0;
   private jabPhase = 0;
   private tipHeat = 0;
-  private roastLevel = 0;    // 0 = fresh, 0.55 = golden perfection, 1.0 = charred, 1.2 = flaming!
+  private roastLevel = 0;    // 0 = fresh, 0.55 = golden perfection, 1.0 = charred, 1.25+ = burned up!
   private oneRingPower = 0;  // 0..1 intensity of The ONE Ring's heat-pulling & room-darkening aura
   private animTime = 0;
+
+  // Flexible longer sausage spring physics (left & right dangling link ends)
+  private lastTipX = 0.62;
+  private lastTipY = 0.72;
+  private tipVelX = 0;
+  private tipVelY = 0;
+  private wienerBendL = 0.42;
+  private wienerVelL = 0;
+  private wienerBendR = 0.48;
+  private wienerVelR = 0;
+  private wasRoastingHot = false;
+  private pendingPerfectPullback: SmileFoodId | null = null;
+
+  private isRoastableFood(tool: StickToolKind): tool is SmileFoodId {
+    return isSmileFood(tool);
+  }
 
   public setTool(nextTool: StickToolKind): void {
     if (this.tool !== nextTool) {
       this.tool = nextTool;
       this.roastLevel = 0;
       this.tipHeat = 0;
+      this.wasRoastingHot = false;
+      this.pendingPerfectPullback = null;
+      this.wienerBendL = 0.42;
+      this.wienerVelL = 0;
+      this.wienerBendR = 0.48;
+      this.wienerVelR = 0;
     }
   }
 
@@ -109,25 +131,71 @@ export class IronFirePoker {
   }
 
   public release(): void {
+    // Pulling back a perfectly cooked marshmallow, s'more, or wiener just before it burns!
+    if (
+      this.isRoastableFood(this.tool) &&
+      this.roastLevel >= 0.65 &&
+      this.roastLevel < 1.24
+    ) {
+      this.pendingPerfectPullback = this.tool;
+      this.roastLevel = 0;
+      this.wasRoastingHot = false;
+    }
     this.isHeld = false;
     this.isDraggingLog = false;
     this.idleTimer = 0;
   }
 
-  public update(dt: number, localFireHeat: number): { roastDelta: number; isHot: boolean } {
+  public update(
+    dt: number,
+    localFireHeat: number,
+    radiantHeatMult = 1.0
+  ): {
+    roastDelta: number;
+    isHot: boolean;
+    burnedUp: boolean;
+    perfectCooked: SmileFoodId | null;
+  } {
     const safeDt = Math.min(dt, 0.08);
     this.animTime += safeDt;
 
+    const prevX = this.curX;
+    const prevY = this.curY;
     const followRate = this.isHeld ? 24 : 14;
     this.curX = lerp(this.curX, this.targetX, clamp(safeDt * followRate, 0, 1));
     this.curY = lerp(this.curY, this.targetY, clamp(safeDt * followRate, 0, 1));
+
+    // Track stick tip acceleration to drive flexible sausage flop & droop!
+    const vx = (this.curX - prevX) / Math.max(0.004, safeDt);
+    const vy = (this.curY - prevY) / Math.max(0.004, safeDt);
+    const ax = clamp((vx - this.tipVelX) / Math.max(0.012, safeDt), -40, 40);
+    const ay = clamp((vy - this.tipVelY) / Math.max(0.012, safeDt), -40, 40);
+    this.tipVelX = vx * 0.72;
+    this.tipVelY = vy * 0.72;
+    this.lastTipX = this.curX;
+    this.lastTipY = this.curY;
+
+    if (this.tool === 'wiener') {
+      // Gravity naturally makes both long ends droop downward; wagging the stick flops them flexily!
+      const targetDroopL = 0.52 + Math.sin(this.animTime * 2.8) * 0.05;
+      const targetDroopR = 0.56 + Math.cos(this.animTime * 2.5) * 0.05;
+      const forceL = (targetDroopL - this.wienerBendL) * 42 - ay * 0.22 + ax * 0.16;
+      const forceR = (targetDroopR - this.wienerBendR) * 38 - ay * 0.24 - ax * 0.18;
+      this.wienerVelL = (this.wienerVelL + forceL * safeDt) * Math.exp(-5.2 * safeDt);
+      this.wienerVelR = (this.wienerVelR + forceR * safeDt) * Math.exp(-5.0 * safeDt);
+      this.wienerBendL = clamp(this.wienerBendL + this.wienerVelL * safeDt, -0.75, 1.35);
+      this.wienerBendR = clamp(this.wienerBendR + this.wienerVelR * safeDt, -0.75, 1.35);
+    }
 
     if (this.jabPhase > 0) {
       this.jabPhase = Math.max(0, this.jabPhase - safeDt * 5.2);
     }
 
     // Roasting sticks & One Ring linger longer so you can watch them toast or draw heat
-    const idleLimit = this.tool === 'poker' || this.tool === 'monkey_hand' ? 1.05 : 2.1;
+    const idleLimit =
+      this.tool === 'poker' || this.tool === 'pointy_stick' || this.tool === 'monkey_hand'
+        ? 1.05
+        : 2.1;
 
     if (this.isHeld) {
       this.engage = Math.min(1, this.engage + safeDt * 7.8);
@@ -156,13 +224,67 @@ export class IronFirePoker {
     if (this.oneRingPower < 0.005) this.oneRingPower = 0;
 
     let roastDelta = 0;
-    const isHot = this.engage > 0.72 && localFireHeat > 0.22;
-    if (this.tool !== 'poker' && this.tool !== 'monkey_hand' && isHot) {
-      roastDelta = safeDt * (0.09 + localFireHeat * 0.22);
-      this.roastLevel = Math.min(1.25, this.roastLevel + roastDelta);
+    let burnedUp = false;
+    let perfectCooked: SmileFoodId | null = null;
+
+    if (this.pendingPerfectPullback) {
+      perfectCooked = this.pendingPerfectPullback;
+      this.pendingPerfectPullback = null;
     }
 
-    return { roastDelta, isHot };
+    const effectiveHeat = clamp(localFireHeat * clamp(radiantHeatMult, 0.7, 1.65), 0, 1.6);
+    const isHot = this.engage > 0.72 && effectiveHeat > 0.22;
+
+    // Pulling the stick out of the flames while food is in the perfectly cooked window right before burning!
+    if (
+      !perfectCooked &&
+      this.wasRoastingHot &&
+      !isHot &&
+      this.isRoastableFood(this.tool) &&
+      this.roastLevel >= 0.65 &&
+      this.roastLevel < 1.24
+    ) {
+      perfectCooked = this.tool;
+      this.roastLevel = 0;
+    }
+
+    if (
+      this.tool !== 'poker' &&
+      this.tool !== 'pointy_stick' &&
+      this.tool !== 'monkey_hand' &&
+      isHot
+    ) {
+      // One Ring burns more slowly so you can enjoy its heat-drawing power before melting away
+      // High-heat dim coal boosts radiantHeatMult so food roasts rapidly over glowing embers!
+      const rateScale = this.tool === 'one_ring' ? 0.42 : 1.0;
+      roastDelta = safeDt * (0.09 + effectiveHeat * 0.22) * rateScale;
+      const burnLimit = this.tool === 'one_ring' ? 1.32 : 1.24;
+      this.roastLevel = Math.min(burnLimit + 0.05, this.roastLevel + roastDelta);
+
+      const isConsumable =
+        this.tool === 'marshmallow' ||
+        this.tool === 'wiener' ||
+        this.tool === 'smores' ||
+        this.tool === 'chestnut' ||
+        this.tool === 'apple' ||
+        this.tool === 'bannock' ||
+        this.tool === 'rat' ||
+        this.tool === 'voodoo' ||
+        this.tool === 'one_ring';
+
+      if (isConsumable && this.roastLevel >= burnLimit) {
+        burnedUp = true;
+        this.roastLevel = 0;
+        this.wasRoastingHot = false;
+        this.pendingPerfectPullback = null;
+        this.active = false;
+        this.isHeld = false;
+      }
+    }
+
+    this.wasRoastingHot = !burnedUp && isHot && this.isRoastableFood(this.tool);
+
+    return { roastDelta, isHot, burnedUp, perfectCooked };
   }
 
   public render(
@@ -269,6 +391,8 @@ export class IronFirePoker {
     // 2. Render tool head at (tipX, tipY)
     if (this.tool === 'poker') {
       this.renderPokerHead(drawBlock, tipX, tipY, dirX, dirY, perpX, perpY, px, rimR, rimG, rimB);
+    } else if (this.tool === 'pointy_stick') {
+      this.renderPointyStickHead(drawBlock, tipX, tipY, dirX, dirY, perpX, perpY, px);
     } else if (this.tool === 'monkey_hand') {
       this.renderMonkeyHand(drawBlock, tipX, tipY, px);
     } else if (this.tool === 'marshmallow') {
@@ -277,6 +401,12 @@ export class IronFirePoker {
       this.renderWiener(drawBlock, tipX, tipY, px);
     } else if (this.tool === 'smores') {
       this.renderSmores(drawBlock, tipX, tipY, px);
+    } else if (this.tool === 'chestnut') {
+      this.renderChestnut(drawBlock, tipX, tipY, px);
+    } else if (this.tool === 'apple') {
+      this.renderApple(drawBlock, tipX, tipY, px);
+    } else if (this.tool === 'bannock') {
+      this.renderBannock(drawBlock, tipX, tipY, px);
     } else if (this.tool === 'rat') {
       this.renderRat(drawBlock, tipX, tipY, px);
     } else if (this.tool === 'voodoo') {
@@ -325,6 +455,30 @@ export class IronFirePoker {
     const barbX = hookBaseX + hookDirX * px * 4 - dirX * px;
     const barbY = hookBaseY + hookDirY * px * 4 - dirY * px;
     drawBlock(barbX, barbY, this.isDraggingLog ? '#ff9c38' : '#241f28');
+  }
+
+  private renderPointyStickHead(
+    drawBlock: (x: number, y: number, c: string, w?: number, h?: number) => void,
+    tipX: number,
+    tipY: number,
+    dirX: number,
+    dirY: number,
+    perpX: number,
+    perpY: number,
+    px: number
+  ): void {
+    // Sharply whittled pale-heartwood spear point for skewering & picking up fallen hearth drops
+    const paleWood = this.tipHeat > 0.25 ? lerpRGB([232, 198, 146], [120, 62, 34], this.tipHeat) : '#e8c692';
+    const brightTip = this.tipHeat > 0.3 ? '#ff9c38' : '#faf0d7';
+    // Bark collar right behind whittled bevel
+    drawBlock(tipX - dirX * px * 2.5 - perpX * px, tipY - dirY * px * 2.5 - perpY * px, '#2b150c');
+    drawBlock(tipX - dirX * px * 2.5 + perpX * px, tipY - dirY * px * 2.5 + perpY * px, '#b8763e');
+    // Tapered carved wood bevel
+    drawBlock(tipX - dirX * px * 1.2, tipY - dirY * px * 1.2, paleWood);
+    drawBlock(tipX - dirX * px * 1.2 + perpX * px * 0.7, tipY - dirY * px * 1.2 + perpY * px * 0.7, brightTip);
+    drawBlock(tipX, tipY, paleWood);
+    drawBlock(tipX + dirX * px * 1.1, tipY + dirY * px * 1.1, brightTip);
+    drawBlock(tipX + dirX * px * 2.1, tipY + dirY * px * 2.1, this.isDraggingLog ? '#ffd166' : brightTip);
   }
 
   private renderMonkeyHand(
@@ -411,21 +565,50 @@ export class IronFirePoker {
     cy: number,
     px: number
   ): void {
-    const r = clamp(this.roastLevel, 0, 1);
-    const skinCol = lerpRGB([209, 92, 68], [134, 42, 24], r);
-    const highlightCol = lerpRGB([242, 138, 112], [184, 72, 42], r);
+    const r = clamp(this.roastLevel, 0, 1.15);
+    const skinCol =
+      r < 0.8
+        ? lerpRGB([212, 92, 66], [134, 42, 22], r / 0.8)
+        : lerpRGB([134, 42, 22], [44, 16, 10], (r - 0.8) / 0.35);
+    const highlightCol =
+      r < 0.8
+        ? lerpRGB([245, 142, 114], [184, 72, 42], r / 0.8)
+        : lerpRGB([184, 72, 42], [72, 26, 16], (r - 0.8) / 0.35);
+    const shadowCol = '#1d0b08';
 
-    // Plump angled pixel campfire hotdog
-    drawBlock(cx - px * 3.5, cy - px * 1.5, '#1d0b08', 7, 4);
-    drawBlock(cx - px * 3, cy - px * 1, skinCol, 6, 3);
-    drawBlock(cx - px * 2, cy - px * 1, highlightCol, 4, 1);
-    // Grill char stripes appear as it roasts!
-    if (r > 0.25) {
-      drawBlock(cx - px * 2, cy, '#38120a', 1, 2);
-      drawBlock(cx, cy - px * 0.5, '#38120a', 1, 2);
+    // Longer, flexible 11-segment curved campfire sausage that droops & flops under gravity and stick motion!
+    const halfSegs = 5;
+    for (let s = -halfSegs; s <= halfSegs; s++) {
+      const t = Math.abs(s) / halfSegs; // 0 at skewer center, 1 at floppy tips
+      const bend = s < 0 ? this.wienerBendL : this.wienerBendR;
+      const sx = cx + s * px * 1.12;
+      // Parabolic flexible droop along each side of the skewer
+      const droopY = t * t * bend * px * 3.6;
+      const sy = cy + droopY;
+      const isTip = Math.abs(s) === halfSegs;
+
+      // Dark outline casing
+      drawBlock(sx - px * 0.5, sy - px * 1.4, shadowCol, 2, isTip ? 3 : 4);
+      // Plump sausage body
+      drawBlock(sx, sy - px * 0.9, skinCol, 1.3, isTip ? 2 : 3);
+      if (!isTip) {
+        drawBlock(sx, sy - px * 0.9, highlightCol, 1.2, 1);
+      }
+
+      // Blistered grill marks appear along the flexible sausage as it roasts!
+      if (r > 0.25 && (s === -3 || s === -1 || s === 2)) {
+        drawBlock(sx, sy, '#38120a', 1, 2);
+      }
+      if (r > 0.58 && (s === -4 || s === 1 || s === 3)) {
+        drawBlock(sx, sy - px * 0.4, '#240b06', 1, 2);
+      }
     }
-    if (r > 0.58) {
-      drawBlock(cx + px * 2, cy, '#240b06', 1, 2);
+
+    // Over-roasted sausage catches small flickering campfire flame tongues
+    if (r > 0.98) {
+      const fShift = Math.sin(this.animTime * 24) > 0 ? 0 : px;
+      drawBlock(cx - px * 2, cy - px * 2.6, '#ff6814', 2, 2);
+      drawBlock(cx + px + fShift * 0.5, cy - px * 3.4, '#ffe047', 1, 2);
     }
   }
 
@@ -453,6 +636,108 @@ export class IronFirePoker {
     drawBlock(cx - px * 2.5, cy - px * 0.5, mallowCol, 5, 2);
     // Bottom graham cracker
     drawBlock(cx - px * 2.5, cy + px * 1.5, grahamCol, 5, 1);
+  }
+
+  private renderChestnut(
+    drawBlock: (x: number, y: number, c: string, w?: number, h?: number) => void,
+    cx: number,
+    cy: number,
+    px: number
+  ): void {
+    const r = clamp(this.roastLevel, 0, 1.15);
+    const shellCol =
+      r < 0.7
+        ? lerpRGB([138, 66, 30], [92, 36, 16], r / 0.7)
+        : lerpRGB([92, 36, 16], [34, 16, 10], (r - 0.7) / 0.45);
+    const glossCol =
+      r < 0.7
+        ? lerpRGB([194, 112, 58], [142, 68, 30], r / 0.7)
+        : lerpRGB([142, 68, 30], [64, 28, 16], (r - 0.7) / 0.45);
+    const baseCol = lerpRGB([224, 192, 140], [164, 116, 56], Math.min(1, r));
+
+    // Rounded teardrop woodland chestnut on skewer
+    drawBlock(cx - px * 2.5, cy - px * 2.5, '#180c08', 5, 5);
+    drawBlock(cx - px * 1, cy - px * 3.2, '#180c08', 2, 1);
+    drawBlock(cx - px * 2, cy - px * 2, shellCol, 4, 4);
+    drawBlock(cx - px * 0.5, cy - px * 2.8, shellCol, 1, 1);
+    // Glossy mahogany highlight
+    drawBlock(cx - px * 1.5, cy - px * 1.5, glossCol, 2, 1.5);
+    // Pale tan nut base
+    drawBlock(cx - px * 1.5, cy + px * 1, baseCol, 3, 1);
+    // Scored golden roasted split seam appears as it cooks!
+    if (r > 0.35) {
+      drawBlock(cx - px * 0.5, cy - px * 1, r > 0.9 ? '#42200e' : '#f2c96b', 1.5, 1.5);
+    }
+    if (r > 0.98) {
+      const fShift = Math.sin(this.animTime * 22) > 0 ? 0 : px;
+      drawBlock(cx - px, cy - px * 4.5, '#ff6814', 2, 2);
+      drawBlock(cx - px + fShift * 0.5, cy - px * 5.4, '#ffe047', 1, 2);
+    }
+  }
+
+  private renderApple(
+    drawBlock: (x: number, y: number, c: string, w?: number, h?: number) => void,
+    cx: number,
+    cy: number,
+    px: number
+  ): void {
+    const r = clamp(this.roastLevel, 0, 1.15);
+    const skinCol =
+      r < 0.7
+        ? lerpRGB([214, 42, 42], [156, 48, 22], r / 0.7)
+        : lerpRGB([156, 48, 22], [48, 18, 12], (r - 0.7) / 0.45);
+    const shineCol =
+      r < 0.7
+        ? lerpRGB([250, 118, 102], [218, 112, 48], r / 0.7)
+        : lerpRGB([218, 112, 48], [94, 42, 20], (r - 0.7) / 0.45);
+
+    // Stem & tiny leaf on top
+    drawBlock(cx - px * 0.5, cy - px * 3.8, '#5c3318', 1, 1.5);
+    drawBlock(cx + px * 0.5, cy - px * 3.6, r > 0.65 ? '#6e5224' : '#58b848', 1.5, 1);
+    // Crisp dark outline + plump ruby apple body
+    drawBlock(cx - px * 3, cy - px * 2.5, '#1c0908', 6, 5.5);
+    drawBlock(cx - px * 2.5, cy - px * 2, skinCol, 5, 4.5);
+    drawBlock(cx - px * 1.8, cy - px * 1.5, shineCol, 1.5, 2);
+    // Caramelized blister sheen as it bakes!
+    if (r > 0.45) {
+      drawBlock(cx + px * 0.5, cy, r > 0.9 ? '#2b1008' : '#e69b38', 1.5, 1.5);
+    }
+    if (r > 0.98) {
+      const fShift = Math.sin(this.animTime * 23) > 0 ? 0 : px;
+      drawBlock(cx - px, cy - px * 4.5, '#ff6814', 2, 2);
+      drawBlock(cx - px + fShift * 0.5, cy - px * 5.5, '#ffe047', 1, 2);
+    }
+  }
+
+  private renderBannock(
+    drawBlock: (x: number, y: number, c: string, w?: number, h?: number) => void,
+    cx: number,
+    cy: number,
+    px: number
+  ): void {
+    const r = clamp(this.roastLevel, 0, 1.15);
+    const doughCol =
+      r < 0.65
+        ? lerpRGB([242, 228, 194], [212, 146, 62], r / 0.65)
+        : lerpRGB([212, 146, 62], [58, 28, 14], (r - 0.65) / 0.5);
+    const crustCol =
+      r < 0.65
+        ? lerpRGB([214, 192, 146], [164, 96, 32], r / 0.65)
+        : lerpRGB([164, 96, 32], [32, 14, 8], (r - 0.65) / 0.5);
+
+    // Campfire bannock dough twisted in 4 diagonal spirals around the skewer!
+    for (let s = -2; s <= 1; s++) {
+      const bx = cx + s * px * 1.4;
+      const by = cy - px * 1.2 + (s % 2 === 0 ? 0 : px * 0.4);
+      drawBlock(bx - px * 0.4, by - px * 0.5, '#1c1008', 2.2, 3.6);
+      drawBlock(bx, by, doughCol, 1.5, 2.6);
+      drawBlock(bx, by + px * 1.6, crustCol, 1.5, 1.0);
+    }
+    if (r > 0.98) {
+      const fShift = Math.sin(this.animTime * 22) > 0 ? 0 : px;
+      drawBlock(cx - px, cy - px * 3.8, '#ff6814', 2, 2);
+      drawBlock(cx - px + fShift * 0.5, cy - px * 4.8, '#ffe047', 1, 2);
+    }
   }
 
   private renderRat(
@@ -506,6 +791,13 @@ export class IronFirePoker {
     // Colored voodoo pins sticking out
     drawBlock(cx + px * 1.5, cy - px * 2.5, '#ff3b5c', 1, 1);
     drawBlock(cx - px * 2.5, cy - px * 2, '#52c4ff', 1, 1);
+
+    // Eerie violet-orange curse flames right before the voodoo doll burns up and releases its ghost!
+    if (this.roastLevel > 0.92) {
+      const fShift = Math.sin(this.animTime * 24) > 0 ? 0 : px;
+      drawBlock(cx - px, cy - px * 6, '#d95cff', 2, 2);
+      drawBlock(cx - px + fShift * 0.5, cy - px * 7, '#ffe066', 1, 2);
+    }
   }
 
   private renderOneRing(

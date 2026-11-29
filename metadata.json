@@ -1,6 +1,6 @@
 {
-  "name": "Hearthlight",
-  "description": "Procedurally generated pixel art fireplace with rpixel art flame animation, interactive wood fueling, speed controls, and randomized crackling fire sounds.",
+  "name": "Feu Follet",
+  "description": "Procedurally generated pixel art fireplace with realistic flame animation, interactive wood fueling, speed controls, and randomized crackling fire sounds.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

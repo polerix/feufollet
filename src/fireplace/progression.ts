@@ -4,7 +4,10 @@
  * and safe browser persistence (localStorage + SameSite=Lax cookie mirror).
  */
 
-export type UnlockCategory = 'decor' | 'kindling' | 'stick' | 'magic' | 'wood';
+import { FLAME_TECHNIQUE_IDS, FlameTechniqueId } from './proceduralFlames';
+export type { FlameTechniqueId };
+
+export type UnlockCategory = 'decor' | 'kindling' | 'stick' | 'magic' | 'wood' | 'flame';
 
 export type MagicFireTheme = 'classic' | 'emerald' | 'cobalt' | 'violet' | 'prismatic';
 
@@ -12,13 +15,130 @@ export type PaperKind = 'newspaper' | 'flyer' | 'bills';
 
 export type StickToolKind =
   | 'poker'
+  | 'pointy_stick'
   | 'marshmallow'
   | 'monkey_hand'
   | 'wiener'
   | 'smores'
+  | 'chestnut'
+  | 'apple'
+  | 'bannock'
   | 'rat'
   | 'voodoo'
   | 'one_ring';
+
+export type ConsumableToolId =
+  | 'marshmallow'
+  | 'wiener'
+  | 'smores'
+  | 'chestnut'
+  | 'apple'
+  | 'bannock'
+  | 'rat'
+  | 'voodoo'
+  | 'one_ring';
+
+export type SmileFoodId =
+  | 'marshmallow'
+  | 'wiener'
+  | 'smores'
+  | 'chestnut'
+  | 'apple'
+  | 'bannock'
+  | 'rat';
+
+export type StorableItemId = ConsumableToolId | 'coal';
+
+export const CONSUMABLE_TOOL_IDS: ConsumableToolId[] = [
+  'marshmallow',
+  'wiener',
+  'smores',
+  'chestnut',
+  'apple',
+  'bannock',
+  'rat',
+  'voodoo',
+  'one_ring',
+];
+
+export const REGULAR_CONSUMABLE_IDS: Exclude<ConsumableToolId, 'one_ring'>[] = [
+  'marshmallow',
+  'wiener',
+  'smores',
+  'chestnut',
+  'apple',
+  'bannock',
+  'rat',
+  'voodoo',
+];
+
+export const SMILE_FOOD_IDS: SmileFoodId[] = [
+  'marshmallow',
+  'wiener',
+  'smores',
+  'chestnut',
+  'apple',
+  'bannock',
+  'rat',
+];
+
+export const STORABLE_ITEM_IDS: StorableItemId[] = [...CONSUMABLE_TOOL_IDS, 'coal'];
+
+export const STARTING_STOCK_PER_ITEM = 4; // 8 starter items × 4 each = 32 starting stocked items
+export const SMILES_TO_UNLOCK_EXTRA_BAGS = 20;
+export const ITEMS_PER_BAG = 4;
+export const MAX_HEARTH_BAGS = 16; // 2 starter bags + up to 14 extra bags hung from Dubbi drops
+export const MAX_EXTRA_BAGS = MAX_HEARTH_BAGS - 2; // 14
+
+export type ConsumableStock = Record<ConsumableToolId, number>;
+export type BagStorage = Record<StorableItemId, number>;
+
+export function isConsumableTool(tool: StickToolKind): tool is ConsumableToolId {
+  return (
+    tool === 'marshmallow' ||
+    tool === 'wiener' ||
+    tool === 'smores' ||
+    tool === 'chestnut' ||
+    tool === 'apple' ||
+    tool === 'bannock' ||
+    tool === 'rat' ||
+    tool === 'voodoo' ||
+    tool === 'one_ring'
+  );
+}
+
+export function isSmileFood(tool: StickToolKind): tool is SmileFoodId {
+  return (
+    tool === 'marshmallow' ||
+    tool === 'wiener' ||
+    tool === 'smores' ||
+    tool === 'chestnut' ||
+    tool === 'apple' ||
+    tool === 'bannock' ||
+    tool === 'rat'
+  );
+}
+
+export function createEmptyConsumableStock(): ConsumableStock {
+  return {
+    marshmallow: 0,
+    wiener: 0,
+    smores: 0,
+    chestnut: 0,
+    apple: 0,
+    bannock: 0,
+    rat: 0,
+    voodoo: 0,
+    one_ring: 0,
+  };
+}
+
+export function createEmptyBagStorage(): BagStorage {
+  return {
+    ...createEmptyConsumableStock(),
+    coal: 0,
+  };
+}
 
 export type DecorItemId =
   | 'garland'
@@ -65,7 +185,8 @@ export interface WoodBurnProfile {
   label: string;
   trait: string;
   burnRate: number;          // wood consumption speed multiplier
-  heatMult: number;          // flame intensity / heat output multiplier
+  heatMult: number;          // radiant heat / roasting power multiplier
+  brightnessMult: number;    // visible flame height, glow & room brightness multiplier
   sparkMult: number;         // rising spark & ember emission multiplier
   crackleMult: number;       // audio crackle density multiplier
   pileCapacity: number;      // max logs/chunks stored in this unlocked wood pile
@@ -80,6 +201,7 @@ export const WOOD_PROFILES: Record<WoodTypeId, WoodBurnProfile> = {
     trait: 'SLOW STEADY',
     burnRate: 0.56,
     heatMult: 0.96,
+    brightnessMult: 0.96,
     sparkMult: 0.65,
     crackleMult: 0.72,
     pileCapacity: 6,
@@ -91,6 +213,7 @@ export const WOOD_PROFILES: Record<WoodTypeId, WoodBurnProfile> = {
     trait: 'BALANCED',
     burnRate: 0.96,
     heatMult: 1.06,
+    brightnessMult: 1.04,
     sparkMult: 1.25,
     crackleMult: 1.15,
     pileCapacity: 7,
@@ -101,7 +224,8 @@ export const WOOD_PROFILES: Record<WoodTypeId, WoodBurnProfile> = {
     label: 'BIRCH',
     trait: 'BRIGHT SPARKS',
     burnRate: 1.32,
-    heatMult: 1.22,
+    heatMult: 1.18,
+    brightnessMult: 1.15,
     sparkMult: 1.95,
     crackleMult: 1.45,
     pileCapacity: 8,
@@ -112,7 +236,8 @@ export const WOOD_PROFILES: Record<WoodTypeId, WoodBurnProfile> = {
     label: 'PINE',
     trait: 'FAST ROAR',
     burnRate: 1.48,
-    heatMult: 1.30,
+    heatMult: 1.24,
+    brightnessMult: 1.18,
     sparkMult: 2.35,
     crackleMult: 1.78,
     pileCapacity: 9,
@@ -123,7 +248,8 @@ export const WOOD_PROFILES: Record<WoodTypeId, WoodBurnProfile> = {
     label: 'IRONWOOD',
     trait: 'DEEP COALS',
     burnRate: 0.48,
-    heatMult: 0.92,
+    heatMult: 0.98,
+    brightnessMult: 0.86,
     sparkMult: 0.55,
     crackleMult: 0.62,
     pileCapacity: 5,
@@ -131,14 +257,15 @@ export const WOOD_PROFILES: Record<WoodTypeId, WoodBurnProfile> = {
   },
   coal: {
     id: 'coal',
-    label: 'XMAS COAL',
-    trait: 'SEARING COALS',
-    burnRate: 0.34,
-    heatMult: 1.38,
-    sparkMult: 0.42,
-    crackleMult: 0.48,
-    pileCapacity: 8,
-    restockIntervalSec: 20,
+    label: 'HOLIDAY COAL',
+    trait: 'SLOW · HOT · DIM',
+    burnRate: 0.20,
+    heatMult: 1.55,
+    brightnessMult: 0.36,
+    sparkMult: 0.28,
+    crackleMult: 0.35,
+    pileCapacity: 16,
+    restockIntervalSec: 24,
     xmasOnly: true,
   },
 };
@@ -151,6 +278,18 @@ export const WOOD_SELECTOR_UNLOCK_SEC = 3600; // 1 hour of hearth tending unlock
 export function isChristmasDay(now: Date = new Date()): boolean {
   return now.getMonth() === 11 && now.getDate() === 25;
 }
+
+/**
+ * Seasonally transforms burlap sacks into Xmas stockings from November 12 through January 23 inclusive,
+ * and defines the holiday season during which Santa visits the chimney with coal!
+ */
+export function isStockingSeason(now: Date = new Date()): boolean {
+  const month = now.getMonth(); // 0 = Jan, 10 = Nov, 11 = Dec
+  const day = now.getDate();
+  return (month === 10 && day >= 12) || month === 11 || (month === 0 && day <= 23);
+}
+
+export const isHolidaySeason = isStockingSeason;
 
 export function getInitialUnlockedPileCount(id: WoodTypeId): number {
   return Math.max(2, Math.ceil(WOOD_PROFILES[id].pileCapacity * 0.5));
@@ -201,6 +340,96 @@ export interface UnlockDefinition {
  */
 export const UNLOCK_CATALOG: UnlockDefinition[] = [
   {
+    id: 'decor_stocking_left',
+    careRequired: 0,
+    category: 'decor',
+    label: 'Left Storage Sack / Stocking',
+    shortLabel: 'Left Sack',
+    description: 'Burlap sack (Xmas stocking Nov 12–Jan 23) holding up to 4 hearth items.',
+    decorId: 'stocking_left',
+  },
+  {
+    id: 'decor_stocking_right',
+    careRequired: 0,
+    category: 'decor',
+    label: 'Right Storage Sack / Stocking',
+    shortLabel: 'Right Sack',
+    description: 'Second burlap sack (Xmas stocking Nov 12–Jan 23) holding up to 4 hearth items.',
+    decorId: 'stocking_right',
+  },
+  {
+    id: 'stick_marshmallow',
+    careRequired: 0,
+    category: 'stick',
+    label: 'Marshmallow on a Stick',
+    shortLabel: 'Mallow',
+    description: 'Toast a puffy marshmallow over the glowing coals for a smile.',
+    stickKind: 'marshmallow',
+  },
+  {
+    id: 'stick_wiener',
+    careRequired: 0,
+    category: 'stick',
+    label: 'Wiener on a Stick',
+    shortLabel: 'Wiener',
+    description: 'Roast a long flexible campfire sausage until it sizzles for a smile.',
+    stickKind: 'wiener',
+  },
+  {
+    id: 'stick_smores',
+    careRequired: 0,
+    category: 'stick',
+    label: "S'mores on a Stick",
+    shortLabel: "S'mores",
+    description: 'Graham cracker, melting chocolate & toasted marshmallow for a smile.',
+    stickKind: 'smores',
+  },
+  {
+    id: 'stick_chestnut',
+    careRequired: 0,
+    category: 'stick',
+    label: 'Chestnut on a Stick',
+    shortLabel: 'Chestnut',
+    description: 'Roast a glossy woodland chestnut over the embers until it splits & steams.',
+    stickKind: 'chestnut',
+  },
+  {
+    id: 'stick_apple',
+    careRequired: 0,
+    category: 'stick',
+    label: 'Apple on a Stick',
+    shortLabel: 'Apple',
+    description: 'Caramelize a crisp ruby hearth apple over glowing coals for a smile.',
+    stickKind: 'apple',
+  },
+  {
+    id: 'stick_bannock',
+    careRequired: 0,
+    category: 'stick',
+    label: 'Bannock on a Stick',
+    shortLabel: 'Bannock',
+    description: 'Bake spiral campfire bannock dough golden-brown over the fire for a smile.',
+    stickKind: 'bannock',
+  },
+  {
+    id: 'stick_rat',
+    careRequired: 0,
+    category: 'stick',
+    label: 'Rat on a Stick',
+    shortLabel: 'Rat',
+    description: 'Classic retro dungeon tavern delicacy—pull back perfectly for a smile!',
+    stickKind: 'rat',
+  },
+  {
+    id: 'stick_voodoo',
+    careRequired: 0,
+    category: 'stick',
+    label: 'Voodoo Doll on a Stick',
+    shortLabel: 'Voodoo',
+    description: 'Stitched burlap doll that releases a Voodoo Ghost up the chimney when burned.',
+    stickKind: 'voodoo',
+  },
+  {
     id: 'decor_garland',
     careRequired: 12,
     category: 'decor',
@@ -210,15 +439,6 @@ export const UNLOCK_CATALOG: UnlockDefinition[] = [
     decorId: 'garland',
   },
   {
-    id: 'decor_stocking_left',
-    careRequired: 20,
-    category: 'decor',
-    label: 'Red Knit Stocking',
-    shortLabel: 'Red Stocking',
-    description: 'A crimson holiday stocking hangs on the left masonry.',
-    decorId: 'stocking_left',
-  },
-  {
     id: 'kindling_newspaper',
     careRequired: 26,
     category: 'kindling',
@@ -226,24 +446,6 @@ export const UNLOCK_CATALOG: UnlockDefinition[] = [
     shortLabel: 'Newspaper',
     description: 'Toss daily broadsheets into the fire for quick flare-ups.',
     paperKind: 'newspaper',
-  },
-  {
-    id: 'decor_stocking_right',
-    careRequired: 32,
-    category: 'decor',
-    label: 'Green Knit Stocking',
-    shortLabel: 'Grn Stocking',
-    description: 'A forest-green knit stocking hangs on the right masonry.',
-    decorId: 'stocking_right',
-  },
-  {
-    id: 'stick_marshmallow',
-    careRequired: 38,
-    category: 'stick',
-    label: 'Marshmallow on a Stick',
-    shortLabel: 'Mallow',
-    description: 'Toast a puffy marshmallow over the glowing coals.',
-    stickKind: 'marshmallow',
   },
   {
     id: 'decor_candle_left',
@@ -301,15 +503,6 @@ export const UNLOCK_CATALOG: UnlockDefinition[] = [
     paperKind: 'flyer',
   },
   {
-    id: 'stick_wiener',
-    careRequired: 104,
-    category: 'stick',
-    label: 'Wiener on a Stick',
-    shortLabel: 'Wiener',
-    description: 'Roast a campfire frank until it sizzles and blisters.',
-    stickKind: 'wiener',
-  },
-  {
     id: 'decor_pumpkin',
     careRequired: 120,
     category: 'decor',
@@ -337,15 +530,6 @@ export const UNLOCK_CATALOG: UnlockDefinition[] = [
     paperKind: 'bills',
   },
   {
-    id: 'stick_smores',
-    careRequired: 176,
-    category: 'stick',
-    label: "S'mores on a Stick",
-    shortLabel: "S'mores",
-    description: 'Graham cracker, melting chocolate & toasted marshmallow.',
-    stickKind: 'smores',
-  },
-  {
     id: 'decor_tinsel',
     careRequired: 196,
     category: 'decor',
@@ -362,15 +546,6 @@ export const UNLOCK_CATALOG: UnlockDefinition[] = [
     shortLabel: 'Violet',
     description: 'Enchanted amethyst & magenta hearthfire.',
     magicTheme: 'violet',
-  },
-  {
-    id: 'stick_rat',
-    careRequired: 242,
-    category: 'stick',
-    label: 'Rat on a Stick',
-    shortLabel: 'Rat',
-    description: 'Classic retro dungeon tavern delicacy.',
-    stickKind: 'rat',
   },
   {
     id: 'decor_potion_red',
@@ -391,15 +566,6 @@ export const UNLOCK_CATALOG: UnlockDefinition[] = [
     decorId: 'potion_blue',
   },
   {
-    id: 'stick_voodoo',
-    careRequired: 300,
-    category: 'stick',
-    label: 'Voodoo Doll on a Stick',
-    shortLabel: 'Voodoo',
-    description: 'Stitched burlap doll that sparks strangely near the heat.',
-    stickKind: 'voodoo',
-  },
-  {
     id: 'magic_prismatic',
     careRequired: 330,
     category: 'magic',
@@ -407,15 +573,6 @@ export const UNLOCK_CATALOG: UnlockDefinition[] = [
     shortLabel: 'Prism',
     description: 'Shifting rainbow fire across the entire spectrum.',
     magicTheme: 'prismatic',
-  },
-  {
-    id: 'stick_one_ring',
-    careRequired: 365,
-    category: 'stick',
-    label: 'The ONE Ring on a Stick',
-    shortLabel: 'One Ring',
-    description: 'Draws all heat into itself, burns wood faster, and darkens the room.',
-    stickKind: 'one_ring',
   },
 ];
 
@@ -460,12 +617,98 @@ export type DecorRespawnMap = Partial<Record<DecorItemId, number>>;
 
 export function getDecorBaseCareCost(id: DecorItemId): number {
   const def = UNLOCK_CATALOG.find((item) => item.decorId === id);
-  return def ? def.careRequired : 40;
+  return def ? Math.max(18, def.careRequired) : 40;
 }
 
 export function getBurnedDecorRespawnCost(id: DecorItemId): number {
   return getDecorBaseCareCost(id) * 5;
 }
+
+export type VisitorId = 'dubbi' | 'rolf' | 'oswald' | 'phatto' | 'crispy' | 'sizzle';
+
+export interface VisitorDefinition {
+  id: VisitorId;
+  name: string;
+  role: string;
+  catchStick: StickToolKind;
+  catchStickLabel: string;
+  explosive?: boolean;
+}
+
+export const VISITOR_CATALOG: Record<VisitorId, VisitorDefinition> = {
+  dubbi: {
+    id: 'dubbi',
+    name: 'Dubbi',
+    role: 'the house elf',
+    catchStick: 'voodoo',
+    catchStickLabel: 'VOODOO DOLL',
+  },
+  rolf: {
+    id: 'rolf',
+    name: 'Rolf',
+    role: 'goblin',
+    catchStick: 'rat',
+    catchStickLabel: 'RAT',
+  },
+  oswald: {
+    id: 'oswald',
+    name: 'Oswald',
+    role: 'the bat',
+    catchStick: 'wiener',
+    catchStickLabel: 'WIENER',
+  },
+  phatto: {
+    id: 'phatto',
+    name: 'Phatto',
+    role: 'the burglar',
+    catchStick: 'monkey_hand',
+    catchStickLabel: 'MONKEY HAND',
+  },
+  crispy: {
+    id: 'crispy',
+    name: 'Crispy',
+    role: 'the squirrel',
+    catchStick: 'marshmallow',
+    catchStickLabel: 'MARSHMALLOW',
+  },
+  sizzle: {
+    id: 'sizzle',
+    name: 'Sizzle',
+    role: 'the exploding cockroach',
+    catchStick: 'poker',
+    catchStickLabel: 'IRON POKER',
+    explosive: true,
+  },
+};
+
+export const VISITOR_IDS: VisitorId[] = [
+  'dubbi',
+  'rolf',
+  'oswald',
+  'phatto',
+  'crispy',
+  'sizzle',
+];
+
+export const VISITOR_COOLDOWN_MS = 3600_000; // Strict limit: no more than one chimney visitor per hour
+
+export function getLocalDateKey(now: Date = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export interface PinnedVisitorState {
+  x: number;          // normalized viewport X (0.04..0.96)
+  y: number;          // normalized viewport Y (0.08..0.92)
+  grabLocalX: number; // grab origin offset X in pixel-cell units from sprite center
+  grabLocalY: number; // grab origin offset Y in pixel-cell units from sprite center
+  angle: number;      // settled gravity-pivot angle in radians
+}
+
+export type PinnedVisitorsMap = Partial<Record<VisitorId, PinnedVisitorState>>;
+export type BurnedVisitorsMap = Partial<Record<VisitorId, string>>; // VisitorId -> 'YYYY-MM-DD'
 
 export interface ProgressionSnapshot {
   careScore: number;
@@ -478,6 +721,7 @@ export interface SavedProgress {
   v: 2;
   careScore: number;
   playTimeSec: number;
+  smileCount: number;
   selectedWood: WoodChoice;
   xmasCoalUnlocked: boolean;
   woodStock: WoodPileStock;
@@ -488,11 +732,22 @@ export interface SavedProgress {
   decorState?: Partial<HearthDecorState>;
   decorOffsets: DecorOffsets;
   decorRespawnAtCare: DecorRespawnMap;
+  lastVisitorSpawnMs: number;
+  pinnedVisitors: PinnedVisitorsMap;
+  burnedVisitorsByDate: BurnedVisitorsMap;
+  toolStock: ConsumableStock;
+  sackStorage: BagStorage;
+  seededConsumables: Partial<Record<ConsumableToolId, boolean>>;
+  everFoundOneRing: boolean;
+  extraBags: number;
+  flameTechnique: FlameTechniqueId;
 }
 
-const LEGACY_STORAGE_KEY = 'hearthlight_care_v1';
-const STORAGE_KEY = 'hearthlight_save_v2';
-const COOKIE_NAME = 'hearthlight_save';
+const LEGACY_STORAGE_KEY_V1 = 'hearthlight_care_v1';
+const LEGACY_STORAGE_KEY_V2 = 'hearthlight_save_v2';
+const LEGACY_COOKIE_NAME = 'hearthlight_save';
+const STORAGE_KEY = 'feu_follet_save_v2';
+const COOKIE_NAME = 'feu_follet_save';
 
 const VALID_WOOD_CHOICES = new Set<WoodChoice>([
   'mixed',
@@ -511,6 +766,8 @@ const VALID_MAGIC_THEMES = new Set<MagicFireTheme>([
   'violet',
   'prismatic',
 ]);
+
+const VALID_FLAME_TECHNIQUES = new Set<FlameTechniqueId>(FLAME_TECHNIQUE_IDS);
 
 export const VALID_DECOR_IDS: DecorItemId[] = [
   'garland',
@@ -564,9 +821,13 @@ function sanitizeSavedProgress(rawObj: unknown, applyOfflineRestock = false): Sa
     typeof rec.playTimeSec === 'number' && Number.isFinite(rec.playTimeSec)
       ? Math.max(0, Math.min(9999999, Math.floor(rec.playTimeSec)))
       : 0;
+  const smileCount =
+    typeof rec.smileCount === 'number' && Number.isFinite(rec.smileCount)
+      ? Math.max(0, Math.min(999999, Math.floor(rec.smileCount)))
+      : 0;
 
   const woodSelectorUnlocked = playTimeSec >= WOOD_SELECTOR_UNLOCK_SEC;
-  const xmasCoalUnlocked = Boolean(rec.xmasCoalUnlocked) || isChristmasDay();
+  const xmasCoalUnlocked = Boolean(rec.xmasCoalUnlocked) || isStockingSeason();
 
   const selectedWoodRaw: WoodChoice =
     typeof rec.selectedWood === 'string' && VALID_WOOD_CHOICES.has(rec.selectedWood as WoodChoice)
@@ -693,10 +954,123 @@ function sanitizeSavedProgress(rawObj: unknown, applyOfflineRestock = false): Sa
     }
   }
 
+  // Sanitize chimney visitor hourly timestamp, pinned hearth visitors, and burned-until-tomorrow records
+  const lastVisitorSpawnMs =
+    typeof rec.lastVisitorSpawnMs === 'number' && Number.isFinite(rec.lastVisitorSpawnMs) && rec.lastVisitorSpawnMs > 0
+      ? Math.min(nowMs, Math.floor(rec.lastVisitorSpawnMs))
+      : 0;
+
+  const pinnedVisitors: PinnedVisitorsMap = {};
+  if (rec.pinnedVisitors && typeof rec.pinnedVisitors === 'object') {
+    const src = rec.pinnedVisitors as Record<string, unknown>;
+    for (const id of VISITOR_IDS) {
+      const item = src[id];
+      if (item && typeof item === 'object') {
+        const r = item as Record<string, unknown>;
+        if (typeof r.x === 'number' && Number.isFinite(r.x) && typeof r.y === 'number' && Number.isFinite(r.y)) {
+          pinnedVisitors[id] = {
+            x: Math.max(0.04, Math.min(0.96, Math.round(r.x * 1000) / 1000)),
+            y: Math.max(0.08, Math.min(0.92, Math.round(r.y * 1000) / 1000)),
+            grabLocalX:
+              typeof r.grabLocalX === 'number' && Number.isFinite(r.grabLocalX)
+                ? Math.max(-10, Math.min(10, Math.round(r.grabLocalX * 100) / 100))
+                : 0,
+            grabLocalY:
+              typeof r.grabLocalY === 'number' && Number.isFinite(r.grabLocalY)
+                ? Math.max(-10, Math.min(10, Math.round(r.grabLocalY * 100) / 100))
+                : -3,
+            angle:
+              typeof r.angle === 'number' && Number.isFinite(r.angle)
+                ? Math.max(-Math.PI, Math.min(Math.PI, Math.round(r.angle * 1000) / 1000))
+                : 0,
+          };
+        }
+      }
+    }
+  }
+
+  const todayKey = getLocalDateKey();
+  const burnedVisitorsByDate: BurnedVisitorsMap = {};
+  if (rec.burnedVisitorsByDate && typeof rec.burnedVisitorsByDate === 'object') {
+    const src = rec.burnedVisitorsByDate as Record<string, unknown>;
+    for (const id of VISITOR_IDS) {
+      const val = src[id];
+      // Only keep entries matching today's calendar date; past days expire automatically tomorrow!
+      if (typeof val === 'string' && val === todayKey) {
+        burnedVisitorsByDate[id] = val;
+      }
+    }
+  }
+
+  const toolStock: ConsumableStock = createEmptyConsumableStock();
+  if (rec.toolStock && typeof rec.toolStock === 'object') {
+    const src = rec.toolStock as Record<string, unknown>;
+    for (const id of CONSUMABLE_TOOL_IDS) {
+      const val = src[id];
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        toolStock[id] = Math.max(0, Math.min(20, Math.floor(val)));
+      }
+    }
+  }
+
+  const maxTotalBagItems = MAX_HEARTH_BAGS * ITEMS_PER_BAG;
+  const sackStorage: BagStorage = createEmptyBagStorage();
+  if (rec.sackStorage && typeof rec.sackStorage === 'object') {
+    const src = rec.sackStorage as Record<string, unknown>;
+    for (const id of STORABLE_ITEM_IDS) {
+      const val = src[id];
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        sackStorage[id] = Math.max(0, Math.min(maxTotalBagItems, Math.floor(val)));
+      }
+    }
+  }
+
+  const seededConsumables: Partial<Record<ConsumableToolId, boolean>> = {};
+  if (rec.seededConsumables && typeof rec.seededConsumables === 'object') {
+    const src = rec.seededConsumables as Record<string, unknown>;
+    for (const id of CONSUMABLE_TOOL_IDS) {
+      if (src[id] === true) seededConsumables[id] = true;
+    }
+  }
+
+  // At the beginning of the game, all 8 starter stocked sticks begin fully stocked with 4 each (32 total)!
+  const unlockIdByConsumable: Record<Exclude<ConsumableToolId, 'one_ring'>, string> = {
+    marshmallow: 'stick_marshmallow',
+    wiener: 'stick_wiener',
+    smores: 'stick_smores',
+    chestnut: 'stick_chestnut',
+    apple: 'stick_apple',
+    bannock: 'stick_bannock',
+    rat: 'stick_rat',
+    voodoo: 'stick_voodoo',
+  };
+  for (const id of REGULAR_CONSUMABLE_IDS) {
+    const def = UNLOCK_CATALOG.find((u) => u.id === unlockIdByConsumable[id]);
+    if (def && careScore >= def.careRequired && !seededConsumables[id]) {
+      toolStock[id] = Math.max(STARTING_STOCK_PER_ITEM, toolStock[id]);
+      seededConsumables[id] = true;
+    }
+  }
+
+  const everFoundOneRing =
+    Boolean(rec.everFoundOneRing) || toolStock.one_ring > 0 || sackStorage.one_ring > 0;
+
+  const extraBags =
+    typeof rec.extraBags === 'number' && Number.isFinite(rec.extraBags)
+      ? Math.max(0, Math.min(MAX_EXTRA_BAGS, Math.floor(rec.extraBags)))
+      : 0;
+
+  const flameTechnique: FlameTechniqueId =
+    typeof rec.flameTechnique === 'string' &&
+    VALID_FLAME_TECHNIQUES.has(rec.flameTechnique as FlameTechniqueId)
+      ? (rec.flameTechnique as FlameTechniqueId)
+      : 'hybrid';
+
   return {
     v: 2,
     careScore,
     playTimeSec,
+    smileCount,
     selectedWood,
     xmasCoalUnlocked,
     woodStock,
@@ -707,6 +1081,15 @@ function sanitizeSavedProgress(rawObj: unknown, applyOfflineRestock = false): Sa
     decorState,
     decorOffsets,
     decorRespawnAtCare,
+    lastVisitorSpawnMs,
+    pinnedVisitors,
+    burnedVisitorsByDate,
+    toolStock,
+    sackStorage,
+    seededConsumables,
+    everFoundOneRing,
+    extraBags,
+    flameTechnique,
   };
 }
 
@@ -728,7 +1111,19 @@ export function loadSavedProgress(): SavedProgress {
 
   if (!raw) {
     try {
-      const legacy = window.localStorage.getItem(LEGACY_STORAGE_KEY);
+      raw = window.localStorage.getItem(LEGACY_STORAGE_KEY_V2);
+    } catch {
+      raw = null;
+    }
+  }
+
+  if (!raw) {
+    raw = readCookie(LEGACY_COOKIE_NAME);
+  }
+
+  if (!raw) {
+    try {
+      const legacy = window.localStorage.getItem(LEGACY_STORAGE_KEY_V1);
       if (legacy) {
         const parsed = JSON.parse(legacy) as { careScore?: number };
         return sanitizeSavedProgress({ careScore: parsed.careScore ?? 0 }, true);
