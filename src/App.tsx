@@ -12,6 +12,9 @@ import { FireStats } from './fireplace/fireSimulation';
 import {
   BagStorage,
   BurnedVisitorsMap,
+  CAT_GIFT_META,
+  CatGiftId,
+  CatGiftInventory,
   computeProgression,
   ConsumableStock,
   ConsumableToolId,
@@ -22,8 +25,10 @@ import {
   getBurnedDecorRespawnCost,
   getInitialUnlockedPileCount,
   getLocalDateKey,
+  getStreakTier,
   HearthDecorState,
   isConsumableTool,
+  isSmileFood,
   isStockingSeason,
   ITEMS_PER_BAG,
   loadSavedProgress,
@@ -36,6 +41,8 @@ import {
   SavedProgress,
   saveProgress,
   SmileFoodId,
+  SMILES_FOR_GILDED_TOOLS,
+  SMILES_FOR_GRAND_MANTEL,
   SMILES_TO_UNLOCK_EXTRA_BAGS,
   STARTING_STOCK_PER_ITEM,
   StickToolKind,
@@ -166,6 +173,14 @@ export default function App() {
   const [everFoundOneRing, setEverFoundOneRing] = useState<boolean>(initialSave.everFoundOneRing);
   const [extraBags, setExtraBags] = useState<number>(initialSave.extraBags);
   const [smileCount, setSmileCount] = useState<number>(initialSave.smileCount);
+  const [catFavor, setCatFavor] = useState<number>(initialSave.catFavor);
+  const [catGifts, setCatGifts] = useState<CatGiftInventory>(initialSave.catGifts);
+  const [roastStreak, setRoastStreak] = useState<number>(initialSave.roastStreak);
+  const [bestRoastStreak, setBestRoastStreak] = useState<number>(initialSave.bestRoastStreak);
+  const [doubleDropUntilMs, setDoubleDropUntilMs] = useState<number>(initialSave.doubleDropUntilMs);
+  const [doubleDropSecLeft, setDoubleDropSecLeft] = useState<number>(() =>
+    Math.max(0, Math.ceil((initialSave.doubleDropUntilMs - Date.now()) / 1000))
+  );
   const [openDrawer, setOpenDrawer] = useState<UnlockCategory | null>(null);
   const [unseenCategories, setUnseenCategories] = useState<Record<UnlockCategory, boolean>>({
     flame: false,
@@ -180,8 +195,10 @@ export default function App() {
   const progression = useMemo(() => computeProgression(stats.careScore), [stats.careScore]);
 
   const dockHoveredRef = useRef<boolean>(false);
+  const rackHoveredRef = useRef<boolean>(false);
   const openDrawerRef = useRef<UnlockCategory | null>(null);
   const hideTimerRef = useRef<number | null>(null);
+  const rackCloseTimerRef = useRef<number | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const hasAutoUnlockedRef = useRef<boolean>(false);
@@ -197,6 +214,9 @@ export default function App() {
   const sackStorageRef = useRef<BagStorage>(initialSave.sackStorage);
   const extraBagsRef = useRef<number>(initialSave.extraBags);
   const smileCountRef = useRef<number>(initialSave.smileCount);
+  const roastStreakRef = useRef<number>(initialSave.roastStreak);
+  const catGiftsRef = useRef<CatGiftInventory>(initialSave.catGifts);
+  const doubleDropUntilMsRef = useRef<number>(initialSave.doubleDropUntilMs);
 
   const saveSnapshotRef = useRef<SavedProgress>({
     v: 2,
@@ -222,6 +242,11 @@ export default function App() {
     extraBags: initialSave.extraBags,
     smileCount: initialSave.smileCount,
     flameTechnique: initialSave.flameTechnique,
+    catFavor: initialSave.catFavor,
+    catGifts: initialSave.catGifts,
+    roastStreak: initialSave.roastStreak,
+    bestRoastStreak: initialSave.bestRoastStreak,
+    doubleDropUntilMs: initialSave.doubleDropUntilMs,
   });
 
   openDrawerRef.current = openDrawer;
@@ -232,6 +257,9 @@ export default function App() {
   sackStorageRef.current = sackStorage;
   extraBagsRef.current = extraBags;
   smileCountRef.current = smileCount;
+  roastStreakRef.current = roastStreak;
+  catGiftsRef.current = catGifts;
+  doubleDropUntilMsRef.current = doubleDropUntilMs;
   saveSnapshotRef.current = {
     v: 2,
     careScore: stats.careScore,
@@ -256,6 +284,11 @@ export default function App() {
     extraBags,
     smileCount,
     flameTechnique,
+    catFavor,
+    catGifts,
+    roastStreak,
+    bestRoastStreak,
+    doubleDropUntilMs,
   };
 
   const persistNow = useCallback((override?: Partial<SavedProgress>) => {
@@ -290,6 +323,7 @@ export default function App() {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
       if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+      if (rackCloseTimerRef.current !== null) window.clearTimeout(rackCloseTimerRef.current);
     };
   }, [audioEngine]);
 
@@ -362,12 +396,16 @@ export default function App() {
 
         return changed ? { stock: nextStock, restockSec: nextRestock } : prev;
       });
+
+      // Keep Double-Drop Charm countdown ticking cleanly
+      const charmSec = Math.max(0, Math.ceil((doubleDropUntilMsRef.current - Date.now()) / 1000));
+      setDoubleDropSecLeft((prev) => (prev === charmSec ? prev : charmSec));
     }, 1000);
 
     return () => window.clearInterval(timer);
   }, [audioEngine, persistNow]);
 
-  // Persist meaningful UI preference, stock, and visitor changes cleanly
+  // Persist meaningful UI preference, stock, cat favor, streak, and visitor changes cleanly
   useEffect(() => {
     persistNow();
   }, [
@@ -389,6 +427,11 @@ export default function App() {
     extraBags,
     smileCount,
     flameTechnique,
+    catFavor,
+    catGifts,
+    roastStreak,
+    bestRoastStreak,
+    doubleDropUntilMs,
     persistNow,
   ]);
 
@@ -516,10 +559,13 @@ export default function App() {
     }
     setControlsVisible(true);
     hideTimerRef.current = window.setTimeout(() => {
-      if (!dockHoveredRef.current && openDrawerRef.current === null) {
+      if (!dockHoveredRef.current && !rackHoveredRef.current) {
         setControlsVisible(false);
+        setOpenDrawer(null);
+        setToolRackOpen(false);
+        setManuallyHidden(true);
       }
-    }, 4800);
+    }, 3800);
   }, []);
 
   // Show controls on pointer movement and gently auto-fade during idle ambiance
@@ -668,12 +714,20 @@ export default function App() {
       const next = !prev;
       if (next) {
         setOpenDrawer(null);
-      } else {
-        scheduleAutoHide();
       }
+      scheduleAutoHide();
       return next;
     });
   }, [audioEngine, scheduleAutoHide]);
+
+  const handleHoverOpenMenu = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+    }
+    setManuallyHidden(false);
+    setControlsVisible(true);
+    scheduleAutoHide();
+  }, [scheduleAutoHide]);
 
   const handleDockHoverChange = useCallback(
     (hovered: boolean) => {
@@ -689,6 +743,39 @@ export default function App() {
     },
     [scheduleAutoHide]
   );
+
+  const handleToolRackHoverChange = useCallback(
+    (hovered: boolean) => {
+      rackHoveredRef.current = hovered;
+      if (rackCloseTimerRef.current !== null) {
+        window.clearTimeout(rackCloseTimerRef.current);
+        rackCloseTimerRef.current = null;
+      }
+      if (hovered) {
+        if (hideTimerRef.current !== null) {
+          window.clearTimeout(hideTimerRef.current);
+        }
+        setControlsVisible(true);
+      } else {
+        rackCloseTimerRef.current = window.setTimeout(() => {
+          if (!rackHoveredRef.current) {
+            setToolRackOpen(false);
+          }
+        }, 1100);
+        scheduleAutoHide();
+      }
+    },
+    [scheduleAutoHide]
+  );
+
+  const handleToolRackHoverOpen = useCallback(() => {
+    setControlsVisible(true);
+    setToolRackOpen((prev) => {
+      if (prev) return prev;
+      audioEngine.playRackSlide(true);
+      return true;
+    });
+  }, [audioEngine]);
 
   const handleToggleDrawer = useCallback(
     (cat: UnlockCategory) => {
@@ -827,7 +914,24 @@ export default function App() {
     [audioEngine, ensureAudioUnlockedOnFirstGesture, sackStorage, scheduleAutoHide, toolStock]
   );
 
+  const showBannerToast = useCallback((def: UnlockDefinition, durationMs = 7500) => {
+    setRecentUnlock(def);
+    setControlsVisible(true);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setRecentUnlock(null);
+    }, durationMs);
+  }, []);
+
   const handleToolBurned = useCallback((tool: ConsumableToolId) => {
+    // Burning a smile food resets the active roasting streak!
+    if (isSmileFood(tool) && roastStreakRef.current > 0) {
+      roastStreakRef.current = 0;
+      setRoastStreak(0);
+    }
+
     const remainingOnStick = Math.max(0, (toolStockRef.current[tool] || 0) - 1);
     if (remainingOnStick === 0 && (sackStorageRef.current[tool] || 0) > 0) {
       setSackStorage((prev) => ({
@@ -846,7 +950,7 @@ export default function App() {
     }
   }, []);
 
-  // Pulling back a perfectly cooked smile food earns +1 smile (20 unlocks bags 3-16) and consumes 1 item!
+  // Pulling back a perfectly cooked smile food builds Roasting Streak, earns +1 smile (20/35/50 milestones), and consumes 1 item!
   const handlePerfectCook = useCallback(
     (food: SmileFoodId) => {
       const prevSmiles = smileCountRef.current;
@@ -854,25 +958,59 @@ export default function App() {
       smileCountRef.current = nextSmiles;
       setSmileCount(nextSmiles);
 
+      const nextStreak = roastStreakRef.current + 1;
+      roastStreakRef.current = nextStreak;
+      setRoastStreak(nextStreak);
+      setBestRoastStreak((prev) => Math.max(prev, nextStreak));
+
+      const tier = getStreakTier(nextStreak);
+      if (tier.careBonus > 0) {
+        canvasHandleRef.current?.addCareBonus(tier.careBonus);
+      }
+
       if (prevSmiles < SMILES_TO_UNLOCK_EXTRA_BAGS && nextSmiles >= SMILES_TO_UNLOCK_EXTRA_BAGS) {
         audioEngine.playUnlockFanfare();
-        setRecentUnlock({
-          id: 'bags_3_16_unlocked',
-          careRequired: 0,
-          category: 'stick',
-          label: 'Bags & Stockings 3–16 Unlocked!',
-          shortLabel: 'BAGS 3–16',
-          description:
-            '20 smiles earned! Catch Dubbi house-elf drops to hang up to 16 hearth bags (64 items).',
-        });
-        setControlsVisible(true);
+        showBannerToast(
+          {
+            id: 'bags_3_16_unlocked',
+            careRequired: 0,
+            category: 'stick',
+            label: 'Bags & Stockings 3–16 Unlocked!',
+            shortLabel: 'BAGS 3–16',
+            description:
+              '20 smiles earned! Catch Dubbi house-elf drops to hang up to 16 hearth bags (64 items).',
+          },
+          8000
+        );
         setUnseenCategories((u) => (openDrawerRef.current === 'stick' ? u : { ...u, stick: true }));
-        if (toastTimerRef.current !== null) {
-          window.clearTimeout(toastTimerRef.current);
-        }
-        toastTimerRef.current = window.setTimeout(() => {
-          setRecentUnlock(null);
-        }, 8000);
+      } else if (prevSmiles < SMILES_FOR_GILDED_TOOLS && nextSmiles >= SMILES_FOR_GILDED_TOOLS) {
+        audioEngine.playUnlockFanfare();
+        showBannerToast(
+          {
+            id: 'gilded_tools_unlocked',
+            careRequired: 0,
+            category: 'stick',
+            label: 'Gilded Wrought-Iron Tools!',
+            shortLabel: 'GILDED',
+            description:
+              '35 smiles earned! Your Fire Poker, Pointy Stick, and Tool Rack gleam with golden filigree.',
+          },
+          8000
+        );
+      } else if (prevSmiles < SMILES_FOR_GRAND_MANTEL && nextSmiles >= SMILES_FOR_GRAND_MANTEL) {
+        audioEngine.playUnlockFanfare();
+        showBannerToast(
+          {
+            id: 'grand_mantel_unlocked',
+            careRequired: 0,
+            category: 'decor',
+            label: 'Grand Hearth Mantel Unlocked!',
+            shortLabel: 'GRAND MANTEL',
+            description:
+              '50 smiles earned! Ornate golden lintel crest & twin gilded candelabra crown your fireplace.',
+          },
+          8500
+        );
       }
 
       // Consume 1 of the perfectly roasted food item; auto-pull from bag if stocked
@@ -893,18 +1031,24 @@ export default function App() {
         }
       }
     },
-    [audioEngine]
+    [audioEngine, showBannerToast]
   );
 
   const handleDropStashed = useCallback(
-    (kind: StorableItemId) => {
+    (kind: StorableItemId, triagedOut?: StorableItemId) => {
       if (kind === 'coal') {
         if (!xmasCoalUnlockedRef.current) {
           xmasCoalUnlockedRef.current = true;
           setXmasCoalUnlocked(true);
         }
         const curTotal = STORABLE_ITEM_IDS.reduce((s, id) => s + (sackStorageRef.current[id] || 0), 0);
-        if (curTotal < maxBagCapacity) {
+        if (triagedOut && (sackStorageRef.current[triagedOut] || 0) > 0) {
+          setSackStorage((prev) => ({
+            ...prev,
+            [triagedOut]: Math.max(0, (prev[triagedOut] || 0) - 1),
+            coal: (prev.coal || 0) + 1,
+          }));
+        } else if (curTotal < maxBagCapacity) {
           setSackStorage((prev) => ({ ...prev, coal: (prev.coal || 0) + 1 }));
         } else {
           setWoodPiles((prev) => ({
@@ -918,14 +1062,23 @@ export default function App() {
         return;
       }
 
-      // Pointy sticks are restocked by adding drops to bags/stockings; extras beyond 1 are stored (4 per bag max)!
+      // Pointy sticks are restocked by adding drops to bags/stockings; Full-Bag Auto-Triage swaps rarer drops when full!
       if ((toolStockRef.current[kind] || 0) <= 0) {
         setToolStock((prev) => ({ ...prev, [kind]: (prev[kind] || 0) + 1 }));
       } else {
         setSackStorage((prev) => {
           const curTotal = STORABLE_ITEM_IDS.reduce((s, id) => s + (prev[id] || 0), 0);
-          if (curTotal >= maxBagCapacity) return prev;
-          return { ...prev, [kind]: (prev[kind] || 0) + 1 };
+          if (curTotal < maxBagCapacity) {
+            return { ...prev, [kind]: (prev[kind] || 0) + 1 };
+          }
+          if (triagedOut && (prev[triagedOut] || 0) > 0) {
+            return {
+              ...prev,
+              [triagedOut]: Math.max(0, (prev[triagedOut] || 0) - 1),
+              [kind]: (prev[kind] || 0) + 1,
+            };
+          }
+          return prev;
         });
       }
       if (kind === 'one_ring') {
@@ -935,6 +1088,101 @@ export default function App() {
       }
     },
     [audioEngine, maxBagCapacity]
+  );
+
+  // Cat Favor, Rare Gifts, Spring Toy, and Rat-on-Stick feeding handlers
+  const handleCatFavorGain = useCallback((delta: number) => {
+    if (delta <= 0) return;
+    setCatFavor((prev) => Math.round((prev + delta) * 10) / 10);
+  }, []);
+
+  const handleCatGiftReceived = useCallback(
+    (gift: CatGiftId) => {
+      setCatGifts((prev) => ({
+        ...prev,
+        [gift]: (prev[gift] || 0) + 1,
+      }));
+      const meta = CAT_GIFT_META[gift];
+      showBannerToast(
+        {
+          id: `cat_gift_${gift}_${Date.now()}`,
+          careRequired: 0,
+          category: 'stick',
+          label: `Cat Gift: ${meta.label}!`,
+          shortLabel: meta.shortLabel,
+          description: meta.description,
+        },
+        7500
+      );
+      setUnseenCategories((u) => (openDrawerRef.current === 'stick' ? u : { ...u, stick: true }));
+    },
+    [showBannerToast]
+  );
+
+  const handleFeedCatStickRat = useCallback(() => {
+    const remainingOnStick = Math.max(0, (toolStockRef.current.rat || 0) - 1);
+    if (remainingOnStick === 0 && (sackStorageRef.current.rat || 0) > 0) {
+      setSackStorage((prev) => ({
+        ...prev,
+        rat: Math.max(0, (prev.rat || 0) - 1),
+      }));
+      setToolStock((prev) => ({ ...prev, rat: 1 }));
+    } else {
+      setToolStock((prev) => ({
+        ...prev,
+        rat: Math.max(0, (prev.rat || 0) - 1),
+      }));
+      if (remainingOnStick === 0) {
+        setStickTool((cur) => (cur === 'rat' ? 'poker' : cur));
+      }
+    }
+  }, []);
+
+  const handleTossCatSpring = useCallback(() => {
+    void ensureAudioUnlockedOnFirstGesture();
+    canvasHandleRef.current?.tossCatSpring();
+    scheduleAutoHide();
+  }, [ensureAudioUnlockedOnFirstGesture, scheduleAutoHide]);
+
+  const handleUseCatGift = useCallback(
+    (gift: CatGiftId) => {
+      if ((catGiftsRef.current[gift] || 0) <= 0) return;
+      void ensureAudioUnlockedOnFirstGesture();
+
+      if (gift === 'goblin_lure') {
+        const summoned = canvasHandleRef.current?.triggerGoblinLure();
+        if (!summoned) {
+          showBannerToast(
+            {
+              id: `goblin_busy_${Date.now()}`,
+              careRequired: 0,
+              category: 'stick',
+              label: 'Rolf Is Already Here!',
+              shortLabel: 'ROLF BUSY',
+              description: 'Rolf the Goblin is already active, pinned, or burned today. Lure kept!',
+            },
+            4500
+          );
+          return;
+        }
+        audioEngine.playGiftChime(0);
+      } else if (gift === 'golden_coal') {
+        canvasHandleRef.current?.tossGoldenCoal();
+      } else if (gift === 'double_drop_charm') {
+        audioEngine.playGiftChime(0);
+        const nextUntil = Math.max(Date.now(), doubleDropUntilMsRef.current) + 300_000;
+        doubleDropUntilMsRef.current = nextUntil;
+        setDoubleDropUntilMs(nextUntil);
+        setDoubleDropSecLeft(Math.ceil((nextUntil - Date.now()) / 1000));
+      }
+
+      setCatGifts((prev) => ({
+        ...prev,
+        [gift]: Math.max(0, (prev[gift] || 0) - 1),
+      }));
+      scheduleAutoHide();
+    },
+    [audioEngine, ensureAudioUnlockedOnFirstGesture, scheduleAutoHide, showBannerToast]
   );
 
   // Santa 1-in-5 drop: bag of 16 coal fills 4 regular hearth bags with 4 coal each!
@@ -1072,62 +1320,6 @@ export default function App() {
     setRecentUnlock(null);
   }, [audioEngine]);
 
-  // Keyboard shortcuts: Space / W (add wood), L (fire on/off), [ / ] (fire speed), M (mute), H (hide UI), F (fullscreen), Esc (close drawer)
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const isRangeInput = target?.tagName === 'INPUT';
-
-      if (e.key === 'Escape' && openDrawerRef.current !== null) {
-        e.preventDefault();
-        setOpenDrawer(null);
-        return;
-      }
-
-      if (e.code === 'Space' || e.key === 'w' || e.key === 'W') {
-        if (isRangeInput && e.code === 'Space') return;
-        e.preventDefault();
-        handleAddWood();
-      } else if (e.key === 'l' || e.key === 'L') {
-        e.preventDefault();
-        handleToggleFireLit();
-      } else if (e.key === '[' || e.key === '-' || e.key === '_') {
-        e.preventDefault();
-        handleSpeedChange(speed - 0.15);
-      } else if (e.key === ']' || e.key === '=' || e.key === '+') {
-        e.preventDefault();
-        handleSpeedChange(speed + 0.15);
-      } else if (e.key === 'm' || e.key === 'M') {
-        e.preventDefault();
-        void handleToggleSound();
-      } else if (e.key === 'h' || e.key === 'H') {
-        e.preventDefault();
-        handleToggleHide();
-      } else if (e.key === 'f' || e.key === 'F') {
-        e.preventDefault();
-        handleToggleFullscreen();
-      } else if (e.key === 'v' || e.key === 'V') {
-        e.preventDefault();
-        const curIdx = FLAME_TECHNIQUE_IDS.indexOf(flameTechnique);
-        const nextTech = FLAME_TECHNIQUE_IDS[(curIdx + 1) % FLAME_TECHNIQUE_IDS.length];
-        handleSelectFlameTechnique(nextTech);
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [
-    handleAddWood,
-    handleToggleFireLit,
-    handleSpeedChange,
-    handleToggleSound,
-    handleToggleHide,
-    handleToggleFullscreen,
-    handleSelectFlameTechnique,
-    flameTechnique,
-    speed,
-  ]);
-
   const hasMovedDecor = Object.keys(decorOffsets).length > 0;
   // Pass mixed fallback to simulation if chosen pile is currently empty so unattended auto-logs never stall
   const effectiveSimWood: WoodChoice =
@@ -1163,6 +1355,8 @@ export default function App() {
     const ordered: Array<{ tool: StickToolKind; show: boolean }> = [
       { tool: 'poker', show: true },
       { tool: 'pointy_stick', show: true },
+      { tool: 'petting_hand', show: true },
+      { tool: 'cat_wand', show: true },
       { tool: 'marshmallow', show: unlocked.has('stick_marshmallow') && hasStock('marshmallow') },
       { tool: 'wiener', show: unlocked.has('stick_wiener') && hasStock('wiener') },
       { tool: 'smores', show: unlocked.has('stick_smores') && hasStock('smores') },
@@ -1176,6 +1370,89 @@ export default function App() {
     ];
     return ordered.filter((entry) => entry.show).map((entry) => entry.tool);
   }, [progression.unlockedIds, everFoundOneRing, toolStock, sackStorage]);
+
+  const handleCycleTool = useCallback(
+    (dir: 1 | -1) => {
+      if (availableTools.length <= 1) return;
+      const curIdx = availableTools.indexOf(stickTool);
+      const nextIdx =
+        curIdx < 0
+          ? 0
+          : (curIdx + dir + availableTools.length) % availableTools.length;
+      handleSelectStickTool(availableTools[nextIdx]);
+    },
+    [availableTools, handleSelectStickTool, stickTool]
+  );
+
+  // Keyboard shortcuts: 1-9 (quick-swap tools), Space / W (add wood), L (fire on/off), [ / ] (fire speed), M (mute), H (hide UI), F (fullscreen), V (flame technique), Esc (close drawer)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isRangeInput = target?.tagName === 'INPUT';
+
+      if (e.key === 'Escape' && openDrawerRef.current !== null) {
+        e.preventDefault();
+        setOpenDrawer(null);
+        return;
+      }
+
+      if (!isRangeInput && !e.ctrlKey && !e.metaKey && !e.altKey && e.key >= '1' && e.key <= '9') {
+        const idx = parseInt(e.key, 10) - 1;
+        if (idx >= 0 && idx < availableTools.length) {
+          e.preventDefault();
+          handleSelectStickTool(availableTools[idx]);
+          return;
+        }
+      }
+
+      if (e.code === 'Space' || e.key === 'w' || e.key === 'W') {
+        if (isRangeInput && e.code === 'Space') return;
+        e.preventDefault();
+        handleAddWood();
+      } else if (e.key === 'l' || e.key === 'L') {
+        e.preventDefault();
+        handleToggleFireLit();
+      } else if (e.key === '[' || e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        handleSpeedChange(speed - 0.15);
+      } else if (e.key === ']' || e.key === '=' || e.key === '+') {
+        e.preventDefault();
+        handleSpeedChange(speed + 0.15);
+      } else if (e.key === 'm' || e.key === 'M') {
+        e.preventDefault();
+        void handleToggleSound();
+      } else if (e.key === 'h' || e.key === 'H') {
+        e.preventDefault();
+        handleToggleHide();
+      } else if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        handleToggleFullscreen();
+      } else if (e.key === 'v' || e.key === 'V') {
+        e.preventDefault();
+        const curIdx = FLAME_TECHNIQUE_IDS.indexOf(flameTechnique);
+        const nextTech = FLAME_TECHNIQUE_IDS[(curIdx + 1) % FLAME_TECHNIQUE_IDS.length];
+        handleSelectFlameTechnique(nextTech);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    availableTools,
+    handleSelectStickTool,
+    handleAddWood,
+    handleToggleFireLit,
+    handleSpeedChange,
+    handleToggleSound,
+    handleToggleHide,
+    handleToggleFullscreen,
+    handleSelectFlameTechnique,
+    flameTechnique,
+    speed,
+  ]);
+
+  const gildedTools = smileCount >= SMILES_FOR_GILDED_TOOLS;
+  const doubleDropActive = doubleDropSecLeft > 0;
 
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#0b0708]">
@@ -1192,12 +1469,16 @@ export default function App() {
         fireLit={fireLit}
         stickTool={stickTool}
         toolStock={toolStock}
+        sackStorage={sackStorage}
         unlockedRegularConsumables={unlockedRegularConsumables}
         depletedRegularConsumables={depletedRegularConsumables}
         sackItemCount={sackItemCount}
         extraBags={extraBags}
         maxBagCapacity={maxBagCapacity}
         smileCount={smileCount}
+        catFavor={catFavor}
+        roastStreak={roastStreak}
+        doubleDropActive={doubleDropActive}
         lastVisitorSpawnMs={lastVisitorSpawnMs}
         pinnedVisitors={pinnedVisitors}
         burnedVisitorsByDate={burnedVisitorsByDate}
@@ -1213,6 +1494,10 @@ export default function App() {
         onDropStashed={handleDropStashed}
         onCoalBundleStashed={handleCoalBundleStashed}
         onBagHung={handleBagHung}
+        onCatFavorGain={handleCatFavorGain}
+        onCatGiftReceived={handleCatGiftReceived}
+        onFeedCatStickRat={handleFeedCatStickRat}
+        onCycleTool={handleCycleTool}
         onUserInteract={() => {
           void ensureAudioUnlockedOnFirstGesture();
           scheduleAutoHide();
@@ -1225,9 +1510,13 @@ export default function App() {
         toolStock={toolStock}
         sackStorage={sackStorage}
         isOpen={toolRackOpen}
-        manuallyHidden={manuallyHidden}
+        visible={controlsVisible}
+        gildedTools={gildedTools}
         onToggleOpen={handleToggleToolRack}
+        onHoverChange={handleToolRackHoverChange}
+        onHoverOpen={handleToolRackHoverOpen}
         onSelectTool={handleSelectStickTool}
+        onTossSpring={handleTossCatSpring}
       />
 
       <ControlDock
@@ -1261,6 +1550,12 @@ export default function App() {
         activeBagCount={activeBagCount}
         maxBagCapacity={maxBagCapacity}
         smileCount={smileCount}
+        catFavor={catFavor}
+        catGifts={catGifts}
+        roastStreak={roastStreak}
+        bestRoastStreak={bestRoastStreak}
+        doubleDropSecLeft={doubleDropSecLeft}
+        gildedTools={gildedTools}
         everFoundOneRing={everFoundOneRing}
         pinnedVisitors={pinnedVisitors}
         burnedVisitorsByDate={burnedVisitorsByDate}
@@ -1275,6 +1570,7 @@ export default function App() {
         onVolumeChange={handleVolumeChange}
         onToggleFullscreen={handleToggleFullscreen}
         onToggleHide={handleToggleHide}
+        onHoverOpenMenu={handleHoverOpenMenu}
         onDockHoverChange={handleDockHoverChange}
         onToggleDrawer={handleToggleDrawer}
         onCloseDrawer={handleCloseDrawer}
@@ -1282,6 +1578,8 @@ export default function App() {
         onResetDecorPositions={handleResetDecorPositions}
         onTossPaper={handleTossPaper}
         onSelectStickTool={handleSelectStickTool}
+        onTossSpring={handleTossCatSpring}
+        onUseCatGift={handleUseCatGift}
         onRetrieveFromSack={handleRetrieveFromSack}
         onStashToSack={handleStashToSack}
         onTossBagCoal={handleTossBagCoal}

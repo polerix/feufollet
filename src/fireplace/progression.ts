@@ -16,6 +16,8 @@ export type PaperKind = 'newspaper' | 'flyer' | 'bills';
 export type StickToolKind =
   | 'poker'
   | 'pointy_stick'
+  | 'petting_hand'
+  | 'cat_wand'
   | 'marshmallow'
   | 'monkey_hand'
   | 'wiener'
@@ -86,12 +88,119 @@ export const STORABLE_ITEM_IDS: StorableItemId[] = [...CONSUMABLE_TOOL_IDS, 'coa
 
 export const STARTING_STOCK_PER_ITEM = 4; // 8 starter items × 4 each = 32 starting stocked items
 export const SMILES_TO_UNLOCK_EXTRA_BAGS = 20;
+export const SMILES_FOR_GILDED_TOOLS = 35;
+export const SMILES_FOR_GRAND_MANTEL = 50;
 export const ITEMS_PER_BAG = 4;
 export const MAX_HEARTH_BAGS = 16; // 2 starter bags + up to 14 extra bags hung from Dubbi drops
 export const MAX_EXTRA_BAGS = MAX_HEARTH_BAGS - 2; // 14
 
 export type ConsumableStock = Record<ConsumableToolId, number>;
 export type BagStorage = Record<StorableItemId, number>;
+
+export type CatGiftId = 'golden_coal' | 'double_drop_charm' | 'goblin_lure';
+
+export const CAT_GIFT_IDS: CatGiftId[] = [
+  'golden_coal',
+  'double_drop_charm',
+  'goblin_lure',
+];
+
+export type CatGiftInventory = Record<CatGiftId, number>;
+
+export function createEmptyCatGifts(): CatGiftInventory {
+  return {
+    golden_coal: 0,
+    double_drop_charm: 0,
+    goblin_lure: 0,
+  };
+}
+
+export const CAT_GIFT_META: Record<
+  CatGiftId,
+  { label: string; shortLabel: string; description: string; color: string }
+> = {
+  golden_coal: {
+    label: 'Golden Coal',
+    shortLabel: 'GOLD COAL',
+    description: 'Burns ultra-slow with radiant golden embers & 2x Care gain!',
+    color: '#ffd84d',
+  },
+  double_drop_charm: {
+    label: 'Double-Drop Charm',
+    shortLabel: '2X CHARM',
+    description: 'Activates 5 minutes of double hearth loot drops!',
+    color: '#78e8ff',
+  },
+  goblin_lure: {
+    label: 'Goblin Lure',
+    shortLabel: 'GOBLIN LURE',
+    description: 'Summons Rolf the Goblin quickly for a shot at The One Ring!',
+    color: '#9aff78',
+  },
+};
+
+export const ITEM_RARITY_RANK: Record<StorableItemId, number> = {
+  marshmallow: 1,
+  chestnut: 2,
+  apple: 2,
+  bannock: 3,
+  wiener: 4,
+  smores: 5,
+  rat: 6,
+  voodoo: 7,
+  coal: 8,
+  one_ring: 10,
+};
+
+/**
+ * When all hearth bags/stockings are full and the player catches a rarer item,
+ * automatically finds the most common lower-rarity stored item to swap out.
+ */
+export function findAutoTriageVictim(
+  sackStorage: BagStorage,
+  incomingKind: StorableItemId
+): StorableItemId | null {
+  const incomingRank = ITEM_RARITY_RANK[incomingKind] ?? 1;
+  let bestVictim: StorableItemId | null = null;
+  let bestRank = Infinity;
+  let bestCount = -1;
+
+  for (const id of STORABLE_ITEM_IDS) {
+    const count = sackStorage[id] ?? 0;
+    if (count <= 0) continue;
+    const rank = ITEM_RARITY_RANK[id] ?? 1;
+    if (rank >= incomingRank) continue;
+
+    // Prefer lowest rarity first; break ties by highest stored count (most common item)
+    if (rank < bestRank || (rank === bestRank && count > bestCount)) {
+      bestVictim = id;
+      bestRank = rank;
+      bestCount = count;
+    }
+  }
+
+  return bestVictim;
+}
+
+export interface RoastStreakTier {
+  title: string;
+  speedMult: number;
+  careBonus: number;
+  color: string;
+}
+
+export function getStreakTier(streak: number): RoastStreakTier {
+  if (streak >= 8) {
+    return { title: 'HEARTH LEGEND', speedMult: 2.25, careBonus: 4, color: '#ffe066' };
+  }
+  if (streak >= 5) {
+    return { title: 'MASTER ROASTER', speedMult: 1.8, careBonus: 2.5, color: '#ffae42' };
+  }
+  if (streak >= 3) {
+    return { title: 'WARM STREAK', speedMult: 1.35, careBonus: 1.2, color: '#ffd180' };
+  }
+  return { title: '', speedMult: 1, careBonus: 0, color: '#c4b8a8' };
+}
 
 export function isConsumableTool(tool: StickToolKind): tool is ConsumableToolId {
   return (
@@ -741,6 +850,11 @@ export interface SavedProgress {
   everFoundOneRing: boolean;
   extraBags: number;
   flameTechnique: FlameTechniqueId;
+  catFavor: number;
+  catGifts: CatGiftInventory;
+  roastStreak: number;
+  bestRoastStreak: number;
+  doubleDropUntilMs: number;
 }
 
 const LEGACY_STORAGE_KEY_V1 = 'hearthlight_care_v1';
@@ -1066,6 +1180,37 @@ function sanitizeSavedProgress(rawObj: unknown, applyOfflineRestock = false): Sa
       ? (rec.flameTechnique as FlameTechniqueId)
       : 'hybrid';
 
+  const catFavor =
+    typeof rec.catFavor === 'number' && Number.isFinite(rec.catFavor)
+      ? Math.max(0, Math.min(9999, Math.floor(rec.catFavor)))
+      : 0;
+
+  const catGifts: CatGiftInventory = createEmptyCatGifts();
+  if (rec.catGifts && typeof rec.catGifts === 'object') {
+    const src = rec.catGifts as Record<string, unknown>;
+    for (const gid of CAT_GIFT_IDS) {
+      const val = src[gid];
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        catGifts[gid] = Math.max(0, Math.min(99, Math.floor(val)));
+      }
+    }
+  }
+
+  const roastStreak =
+    typeof rec.roastStreak === 'number' && Number.isFinite(rec.roastStreak)
+      ? Math.max(0, Math.min(9999, Math.floor(rec.roastStreak)))
+      : 0;
+
+  const bestRoastStreak =
+    typeof rec.bestRoastStreak === 'number' && Number.isFinite(rec.bestRoastStreak)
+      ? Math.max(roastStreak, Math.min(9999, Math.floor(rec.bestRoastStreak)))
+      : roastStreak;
+
+  const doubleDropUntilMs =
+    typeof rec.doubleDropUntilMs === 'number' && Number.isFinite(rec.doubleDropUntilMs)
+      ? Math.max(0, Math.floor(rec.doubleDropUntilMs))
+      : 0;
+
   return {
     v: 2,
     careScore,
@@ -1090,6 +1235,11 @@ function sanitizeSavedProgress(rawObj: unknown, applyOfflineRestock = false): Sa
     everFoundOneRing,
     extraBags,
     flameTechnique,
+    catFavor,
+    catGifts,
+    roastStreak,
+    bestRoastStreak,
+    doubleDropUntilMs,
   };
 }
 

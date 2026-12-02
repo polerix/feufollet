@@ -58,9 +58,28 @@ export class IronFirePoker {
   private wienerVelR = 0;
   private wasRoastingHot = false;
   private pendingPerfectPullback: SmileFoodId | null = null;
+  private gilded = false;
+
+  // Dangling string & feathered pom-pom pendulum physics for the Cat Wand toy
+  private wandFeatherX = 0.62;
+  private wandFeatherY = 0.80;
+  private wandVelX = 0;
+  private wandVelY = 0;
 
   private isRoastableFood(tool: StickToolKind): tool is SmileFoodId {
     return isSmileFood(tool);
+  }
+
+  public setGilded(enabled: boolean): void {
+    this.gilded = enabled;
+  }
+
+  public getWandFeatherNorm(): { x: number; y: number; active: boolean } {
+    return {
+      x: this.wandFeatherX,
+      y: this.wandFeatherY,
+      active: this.tool === 'cat_wand' && this.engage > 0.35,
+    };
   }
 
   public setTool(nextTool: StickToolKind): void {
@@ -187,14 +206,36 @@ export class IronFirePoker {
       this.wienerBendR = clamp(this.wienerBendR + this.wienerVelR * safeDt, -0.75, 1.35);
     }
 
+    if (this.tool === 'cat_wand') {
+      // Pendulum string physics: feather dangles ~0.11 below wand tip and swings organically!
+      const restX = this.curX;
+      const restY = clamp(this.curY + 0.115, 0.14, 0.92);
+      const fx = (restX - this.wandFeatherX) * 34 - ax * 0.08;
+      const fy = (restY - this.wandFeatherY) * 34 - ay * 0.06;
+      this.wandVelX = (this.wandVelX + fx * safeDt) * Math.exp(-4.2 * safeDt);
+      this.wandVelY = (this.wandVelY + fy * safeDt) * Math.exp(-4.2 * safeDt);
+      this.wandFeatherX = clamp(this.wandFeatherX + this.wandVelX * safeDt, 0.06, 0.94);
+      this.wandFeatherY = clamp(this.wandFeatherY + this.wandVelY * safeDt, 0.12, 0.93);
+    } else {
+      this.wandFeatherX = this.curX;
+      this.wandFeatherY = clamp(this.curY + 0.115, 0.14, 0.92);
+      this.wandVelX = 0;
+      this.wandVelY = 0;
+    }
+
     if (this.jabPhase > 0) {
       this.jabPhase = Math.max(0, this.jabPhase - safeDt * 5.2);
     }
 
     // Roasting sticks & One Ring linger longer so you can watch them toast or draw heat
     const idleLimit =
-      this.tool === 'poker' || this.tool === 'pointy_stick' || this.tool === 'monkey_hand'
+      this.tool === 'poker' ||
+      this.tool === 'pointy_stick' ||
+      this.tool === 'petting_hand' ||
+      this.tool === 'monkey_hand'
         ? 1.05
+        : this.tool === 'cat_wand'
+        ? 1.65
         : 2.1;
 
     if (this.isHeld) {
@@ -251,6 +292,8 @@ export class IronFirePoker {
     if (
       this.tool !== 'poker' &&
       this.tool !== 'pointy_stick' &&
+      this.tool !== 'petting_hand' &&
+      this.tool !== 'cat_wand' &&
       this.tool !== 'monkey_hand' &&
       isHot
     ) {
@@ -341,9 +384,11 @@ export class IronFirePoker {
 
     ctx.save();
 
-    const isWoodStick = this.tool !== 'poker' && this.tool !== 'one_ring';
+    const isWoodStick =
+      this.tool !== 'poker' && this.tool !== 'one_ring' && this.tool !== 'petting_hand';
+    const isBareHand = this.tool === 'petting_hand';
 
-    // 1. Shaft (forged black iron for Poker & ONE Ring; carved wooden skewer for roasting items)
+    // 1. Shaft (forged iron for Poker & ONE Ring; carved wood for sticks/wand; warm sleeve/arm for Petting Hand)
     for (let i = 0; i <= steps; i++) {
       const f = i / Math.max(1, steps);
       const sx = lerp(anchorX, tipX, f);
@@ -352,17 +397,29 @@ export class IronFirePoker {
 
       const distFromTipPx = (1 - f) * rodLen;
       const isNearTip = distFromTipPx < px * 5.5;
-      const isCollar = !isWoodStick && distFromTipPx > px * 11 && distFromTipPx < px * 13.5;
+      const isCollar = !isWoodStick && !isBareHand && distFromTipPx > px * 11 && distFromTipPx < px * 13.5;
 
-      if (isWoodStick) {
-        // Carved hazel/oak campfire roasting stick
+      if (isBareHand) {
+        // Cozy knitted hearth sweater sleeve leading up to the Petting Hand
+        const isCuff = distFromTipPx < px * 6;
+        drawBlock(sx - perpX * px * 1.4, sy - perpY * px * 1.4, '#1b110d');
+        drawBlock(sx, sy, isCuff ? '#d6a47c' : i % 4 === 0 ? '#6e2824' : '#8c362e');
+        drawBlock(sx + perpX * px * 1.1, sy + perpY * px * 1.1, isCuff ? '#f0c49e' : '#ad4a3c');
+      } else if (isWoodStick) {
+        // Carved hazel/oak campfire roasting stick (gilded brass wrap on Pointy Stick when >= 35 smiles!)
         const knot = (i * 11) % 9 === 0;
+        const gildedBand = this.gilded && this.tool === 'pointy_stick' && distFromTipPx > px * 7 && distFromTipPx < px * 10;
         drawBlock(sx - perpX * px, sy - perpY * px, '#2b150c');
-        drawBlock(sx, sy, knot ? '#593018' : '#7a4523');
-        drawBlock(sx + perpX * px, sy + perpY * px, f > 0.45 ? '#b8763e' : '#965c2e');
+        drawBlock(sx, sy, gildedBand ? '#e6b83c' : knot ? '#593018' : '#7a4523');
+        drawBlock(
+          sx + perpX * px,
+          sy + perpY * px,
+          gildedBand ? '#fff0a6' : f > 0.45 ? '#b8763e' : '#965c2e'
+        );
       } else {
-        // Forged black wrought-iron shaft
-        const ironShade = (i * 7) % 5 === 0 ? '#1f1c22' : '#141216';
+        // Forged black wrought-iron shaft (inlaid gold filigree when Gilded >= 35 smiles!)
+        const goldInlay = this.gilded && this.tool === 'poker' && i % 6 === 0 && f > 0.25;
+        const ironShade = goldInlay ? '#d9a52e' : (i * 7) % 5 === 0 ? '#1f1c22' : '#141216';
         drawBlock(sx - perpX * px, sy - perpY * px, '#080609');
         drawBlock(sx, sy, ironShade);
 
@@ -371,14 +428,14 @@ export class IronFirePoker {
           const hr = Math.round(lerp(42, rimR, glowMix * 0.85));
           const hg = Math.round(lerp(38, rimG, glowMix * 0.75));
           const hb = Math.round(lerp(44, rimB, glowMix * 0.6));
-          drawBlock(sx + perpX * px, sy + perpY * px, `rgb(${hr}, ${hg}, ${hb})`);
+          drawBlock(sx + perpX * px, sy + perpY * px, goldInlay ? '#ffe788' : `rgb(${hr}, ${hg}, ${hb})`);
         } else {
           drawBlock(sx + perpX * px, sy + perpY * px, '#2b262f');
         }
 
         if (isCollar) {
-          drawBlock(sx + perpX * px * 1.8, sy + perpY * px * 1.8, '#28232c');
-          drawBlock(sx - perpX * px * 1.8, sy - perpY * px * 1.8, '#0b090d');
+          drawBlock(sx + perpX * px * 1.8, sy + perpY * px * 1.8, this.gilded ? '#ffd65c' : '#28232c');
+          drawBlock(sx - perpX * px * 1.8, sy - perpY * px * 1.8, this.gilded ? '#9c6e14' : '#0b090d');
         }
 
         if (isNearTip && this.tipHeat > 0.08) {
@@ -393,6 +450,10 @@ export class IronFirePoker {
       this.renderPokerHead(drawBlock, tipX, tipY, dirX, dirY, perpX, perpY, px, rimR, rimG, rimB);
     } else if (this.tool === 'pointy_stick') {
       this.renderPointyStickHead(drawBlock, tipX, tipY, dirX, dirY, perpX, perpY, px);
+    } else if (this.tool === 'petting_hand') {
+      this.renderPettingHand(drawBlock, tipX, tipY, px);
+    } else if (this.tool === 'cat_wand') {
+      this.renderCatWand(drawBlock, tipX, tipY, displayW, displayH, px);
     } else if (this.tool === 'monkey_hand') {
       this.renderMonkeyHand(drawBlock, tipX, tipY, px);
     } else if (this.tool === 'marshmallow') {
@@ -454,7 +515,7 @@ export class IronFirePoker {
     }
     const barbX = hookBaseX + hookDirX * px * 4 - dirX * px;
     const barbY = hookBaseY + hookDirY * px * 4 - dirY * px;
-    drawBlock(barbX, barbY, this.isDraggingLog ? '#ff9c38' : '#241f28');
+    drawBlock(barbX, barbY, this.isDraggingLog ? '#ff9c38' : this.gilded ? '#ffd966' : '#241f28');
   }
 
   private renderPointyStickHead(
@@ -468,17 +529,92 @@ export class IronFirePoker {
     px: number
   ): void {
     // Sharply whittled pale-heartwood spear point for skewering & picking up fallen hearth drops
-    const paleWood = this.tipHeat > 0.25 ? lerpRGB([232, 198, 146], [120, 62, 34], this.tipHeat) : '#e8c692';
-    const brightTip = this.tipHeat > 0.3 ? '#ff9c38' : '#faf0d7';
-    // Bark collar right behind whittled bevel
-    drawBlock(tipX - dirX * px * 2.5 - perpX * px, tipY - dirY * px * 2.5 - perpY * px, '#2b150c');
-    drawBlock(tipX - dirX * px * 2.5 + perpX * px, tipY - dirY * px * 2.5 + perpY * px, '#b8763e');
+    const paleWood = this.gilded
+      ? '#f5d26b'
+      : this.tipHeat > 0.25
+      ? lerpRGB([232, 198, 146], [120, 62, 34], this.tipHeat)
+      : '#e8c692';
+    const brightTip = this.tipHeat > 0.3 ? '#ff9c38' : this.gilded ? '#fff6bd' : '#faf0d7';
+    // Bark or gilded brass collar right behind whittled bevel
+    drawBlock(tipX - dirX * px * 2.5 - perpX * px, tipY - dirY * px * 2.5 - perpY * px, this.gilded ? '#a67618' : '#2b150c');
+    drawBlock(tipX - dirX * px * 2.5 + perpX * px, tipY - dirY * px * 2.5 + perpY * px, this.gilded ? '#ffe278' : '#b8763e');
     // Tapered carved wood bevel
     drawBlock(tipX - dirX * px * 1.2, tipY - dirY * px * 1.2, paleWood);
     drawBlock(tipX - dirX * px * 1.2 + perpX * px * 0.7, tipY - dirY * px * 1.2 + perpY * px * 0.7, brightTip);
     drawBlock(tipX, tipY, paleWood);
     drawBlock(tipX + dirX * px * 1.1, tipY + dirY * px * 1.1, brightTip);
     drawBlock(tipX + dirX * px * 2.1, tipY + dirY * px * 2.1, this.isDraggingLog ? '#ffd166' : brightTip);
+  }
+
+  private renderPettingHand(
+    drawBlock: (x: number, y: number, c: string, w?: number, h?: number) => void,
+    cx: number,
+    cy: number,
+    px: number
+  ): void {
+    const strokeWave = this.isHeld ? Math.sin(this.animTime * 16) * px * 0.55 : 0;
+    const outline = '#26140e';
+    const skinMid = '#e6ad82';
+    const skinLight = '#f7cba6';
+    const skinShade = '#c48358';
+
+    // Warm open palm ready for gentle head & back rubs
+    drawBlock(cx - px * 2.8, cy - px * 1.8, outline, 5.6, 4.4);
+    drawBlock(cx - px * 2.2, cy - px * 1.2, skinMid, 4.4, 3.2);
+    drawBlock(cx - px * 1.6, cy - px * 0.8, skinLight, 3.2, 1.8);
+    drawBlock(cx - px * 2.0, cy + px * 1.2, skinShade, 4.0, 0.8);
+
+    // Four gentle stroking fingers
+    for (let f = 0; f < 4; f++) {
+      const fx = cx - px * 2.3 + f * px * 1.35;
+      const fLen = f === 1 || f === 2 ? 3.0 : 2.3;
+      const fy = cy - px * (1.2 + fLen) + (f % 2 === 0 ? strokeWave : -strokeWave * 0.5);
+      drawBlock(fx - px * 0.25, fy - px * 0.3, outline, 1.4, fLen + 0.6);
+      drawBlock(fx, fy, skinLight, 0.95, fLen);
+    }
+    // Cozy warm thumb on left side
+    drawBlock(cx - px * 3.8, cy - px * 0.4, outline, 1.8, 1.6);
+    drawBlock(cx - px * 3.4, cy - px * 0.1, skinLight, 1.3, 1.0);
+  }
+
+  private renderCatWand(
+    drawBlock: (x: number, y: number, c: string, w?: number, h?: number) => void,
+    tipX: number,
+    tipY: number,
+    displayW: number,
+    displayH: number,
+    px: number
+  ): void {
+    const fx = this.wandFeatherX * displayW;
+    const fy = this.wandFeatherY * displayH;
+
+    // Brass eyelet ring at tip of wand
+    drawBlock(tipX - px * 0.5, tipY - px * 0.5, '#ffd452', 1.4, 1.4);
+
+    // Flexible dangling string (8 pixel segments with natural sag)
+    const segs = 9;
+    for (let i = 1; i <= segs; i++) {
+      const t = i / segs;
+      const sag = Math.sin(t * Math.PI) * px * 2.2;
+      const sx = lerp(tipX, fx, t);
+      const sy = lerp(tipY, fy, t) + sag;
+      drawBlock(sx, sy, i % 2 === 0 ? '#f4ead5' : '#d2c2a3', 0.8, 0.8);
+    }
+
+    // Tiny golden brass jingle bell right above the pom-pom
+    drawBlock(fx - px * 0.8, fy - px * 1.8, '#2b1908', 2.0, 1.8);
+    drawBlock(fx - px * 0.5, fy - px * 1.5, '#ffd84d', 1.4, 1.2);
+    drawBlock(fx - px * 0.2, fy - px * 1.4, '#fff7c2', 0.6, 0.5);
+
+    // Colorful teal, magenta & gold feathered pom-pom!
+    const flutter = Math.sin(this.animTime * 12) * px * 0.5;
+    drawBlock(fx - px * 2.2, fy - px * 0.6, '#1a0c12', 4.6, 4.0);
+    drawBlock(fx - px * 1.8, fy - px * 0.2, '#ff4d8d', 3.8, 2.2);
+    drawBlock(fx - px * 1.2, fy + px * 0.2, '#ff9ec2', 2.4, 1.2);
+    // Dangling vibrant feathers
+    drawBlock(fx - px * 2.0 + flutter, fy + px * 1.8, '#38e8d8', 1.3, 2.6);
+    drawBlock(fx - px * 0.3 - flutter * 0.5, fy + px * 2.0, '#ffd84d', 1.3, 3.0);
+    drawBlock(fx + px * 1.2 + flutter * 0.7, fy + px * 1.6, '#b86bff', 1.2, 2.4);
   }
 
   private renderMonkeyHand(

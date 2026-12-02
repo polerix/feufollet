@@ -366,9 +366,10 @@ export class HearthDecorRenderer {
     pivots?: Partial<Record<DecorItemId, DecorPivotTransform>>,
     sackItemCount = 0,
     highlightSacks = false,
-    extraBags = 0
+    extraBags = 0,
+    grandMantel = false
   ): void {
-    const anyActive = DECOR_DRAW_ORDER.some((id) => decor[id]) || extraBags > 0;
+    const anyActive = DECOR_DRAW_ORDER.some((id) => decor[id]) || extraBags > 0 || grandMantel;
     if (!anyActive) return;
     const stockingSeason = isStockingSeason();
 
@@ -617,6 +618,58 @@ export class HearthDecorRenderer {
       put(fx, fy + px, '#ffe45e');
       put(fx, fy + px * 1.2, '#fffbe6', 0.7, 0.7);
     };
+
+    // 0. Grand Hearth Mantel (50-Smile Milestone: gilded filigree lintel bar, center golden crest & twin brass candelabra!)
+    if (grandMantel) {
+      ctx.save();
+      if (roomDarkness > 0.02) {
+        ctx.globalAlpha = clamp(1 - roomDarkness * 0.58, 0.32, 1);
+      }
+      const putM = (x: number, y: number, col: string, w = 1, h = 1) => {
+        ctx.fillStyle = col;
+        ctx.fillRect(snap(x), snap(y), Math.ceil(px * w), Math.ceil(px * h));
+      };
+      // Ornate gilded mantel trim bar across the top lintel
+      const trimCols = Math.floor(cavitySpanPx / px);
+      for (let i = -3; i <= trimCols + 3; i++) {
+        const mx = cavityLeftPx + i * px;
+        const isNotch = i % 4 === 0;
+        putM(mx, 0, '#5e3c0c', 1, 1.8);
+        putM(mx, px * 0.3, isNotch ? '#fff0a6' : '#d9a42e', 1, 1);
+        if (isNotch) {
+          putM(mx, px * 1.4, '#b8821c', 1, 0.8);
+        }
+      }
+      // Center radiant golden hearth medallion crest
+      const midX = cavityLeftPx + cavitySpanPx * 0.5;
+      const shimmer = Math.sin(time * 4.5) > 0;
+      putM(midX - px * 4, px * 0.2, '#2b1908', 8, 4.4);
+      putM(midX - px * 3.4, px * 0.5, '#c9921e', 6.8, 3.6);
+      putM(midX - px * 2.4, px * 1.0, '#ffd859', 4.8, 2.4);
+      putM(midX - px * 1.0, px * 1.4, shimmer ? '#fffbe0' : '#ff9924', 2, 1.4);
+      // Scroll finials at left & right arch corners
+      for (const fx of [cavityLeftPx - px * 2, cavityRightPx + px * 0.5]) {
+        putM(fx, px * 0.5, '#a87416', 2.4, 2.4);
+        putM(fx + px * 0.4, px * 0.8, '#ffe278', 1.4, 1.2);
+      }
+      // Twin gilded 3-branch mantel candelabra on left & right brick piers!
+      const drawCandelabrum = (cx: number, baseY: number, phase: number) => {
+        putM(cx - px * 2.2, baseY, '#a67418', 5.4, 1.1);
+        putM(cx, baseY - px * 4, '#d9a42e', 1.2, 4.2);
+        putM(cx - px * 2.4, baseY - px * 3.2, '#e6b83c', 6.0, 1.0);
+        for (const off of [-2.2, 0, 2.2]) {
+          const bx = cx + off * px;
+          const by = baseY - px * (off === 0 ? 5.6 : 4.6);
+          putM(bx, by, '#f5e8cc', 1.2, off === 0 ? 2.4 : 1.6);
+          const flick = Math.round(Math.sin(time * 13 + phase + off) * 0.4) * px;
+          putM(bx + flick * 0.4, by - px * 1.6, '#ff8814', 1.1, 1.4);
+          putM(bx + flick * 0.4, by - px * 1.0, '#fff299', 0.8, 0.8);
+        }
+      };
+      drawCandelabrum(Math.max(px * 3.2, sideWidth * cellW * 0.48), px * 9.5, 0.4);
+      drawCandelabrum(displayW - Math.max(px * 4.2, sideWidth * cellW * 0.54), px * 9.5, 2.8);
+      ctx.restore();
+    }
 
     // 1. Pine Garland draped across the top hearth lintel with red holly berries
     if (decor.garland) {

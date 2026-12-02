@@ -44,6 +44,7 @@ export interface VisitorUpdateFx {
   dubbiDroppedBag: { xNorm: number; yNorm: number } | null;
   roamerDroppedFood: { xNorm: number; yNorm: number } | null;
   santaDroppedCoal: { kind: SantaCoalDropKind; xNorm: number; yNorm: number } | null;
+  catScaredVisitor: { id: VisitorId; xNorm: number; yNorm: number; pan: number } | null;
 }
 
 interface ActiveRoamer {
@@ -59,6 +60,7 @@ interface ActiveRoamer {
   hintTimer: number;
   burnProgress: number;
   droppedGift: boolean;
+  catScared?: boolean;
 }
 
 interface GrabbedVisitor {
@@ -97,8 +99,21 @@ export class ChimneyVisitorManager {
   private burnedByDate: BurnedVisitorsMap = {};
   private lastVisitorSpawnMs = 0;
   private firstVisitDelaySec = 20 + Math.random() * 10;
+  private catScaredRetrySec = 0;
+  private goblinLureCountdown = 0;
   private animTime = 0;
   private explosionFlash: { normX: number; normY: number; age: number } | null = null;
+
+  /**
+   * Activates a Cat-gifted Goblin Lure: guarantees Rolf the Goblin arrives rapidly (~9s)
+   * for another shot at The ONE Ring!
+   */
+  public triggerGoblinLure(): boolean {
+    if (this.pinned.rolf || this.grabbed?.id === 'rolf') return false;
+    delete this.burnedByDate.rolf;
+    this.goblinLureCountdown = 8.5;
+    return true;
+  }
 
   public setPersistedState(
     lastVisitorSpawnMs: number,
@@ -407,9 +422,12 @@ export class ChimneyVisitorManager {
     displayW: number,
     displayH: number,
     cellSize: number,
-    sampleHeatAtNorm: (normX: number, normY: number) => { heat: number; insideFirebox: boolean }
+    sampleHeatAtNorm: (normX: number, normY: number) => { heat: number; insideFirebox: boolean },
+    catProwling = false,
+    streakSpeedMult = 1.0
   ): VisitorUpdateFx {
     const safeDt = Math.min(dt, 0.08);
+    const speedScale = clamp(streakSpeedMult, 1, 2.5);
     this.animTime += safeDt;
 
     const fx: VisitorUpdateFx = {
@@ -423,6 +441,7 @@ export class ChimneyVisitorManager {
       dubbiDroppedBag: null,
       roamerDroppedFood: null,
       santaDroppedCoal: null,
+      catScaredVisitor: null,
     };
 
     if (this.explosionFlash) {
@@ -440,35 +459,50 @@ export class ChimneyVisitorManager {
       }
     }
 
-    // 1. Hourly chimney visitor scheduler (STRICTLY no more than 1 per hour!)
+    // 1. Hourly chimney visitor scheduler (accelerated by Master Roaster streak or Goblin Lure!)
     const isAnyChimneyActive = this.santa.isActive() || this.roamer !== null;
     if (!isAnyChimneyActive) {
       const nowMs = Date.now();
       let readyToSpawn = false;
-      if (this.lastVisitorSpawnMs === 0) {
-        this.firstVisitDelaySec -= safeDt;
+      let forcedRolf = false;
+
+      if (this.goblinLureCountdown > 0) {
+        this.goblinLureCountdown = Math.max(0, this.goblinLureCountdown - safeDt);
+        if (this.goblinLureCountdown === 0) {
+          readyToSpawn = true;
+          forcedRolf = true;
+        }
+      } else if (this.catScaredRetrySec > 0) {
+        this.catScaredRetrySec = Math.max(0, this.catScaredRetrySec - safeDt * speedScale);
+        if (this.catScaredRetrySec === 0) {
+          readyToSpawn = true;
+        }
+      } else if (this.lastVisitorSpawnMs === 0) {
+        this.firstVisitDelaySec -= safeDt * speedScale;
         if (this.firstVisitDelaySec <= 0) {
           readyToSpawn = true;
         }
-      } else if (nowMs - this.lastVisitorSpawnMs >= VISITOR_COOLDOWN_MS) {
+      } else if (nowMs - this.lastVisitorSpawnMs >= VISITOR_COOLDOWN_MS / speedScale) {
         readyToSpawn = true;
       }
 
       if (readyToSpawn) {
         // Holiday season (Nov 12 – Jan 23): Santa appears 100% on Dec 25, or ~45% on other holiday days
-        // so players still encounter Dubbi (bags), Rolf (One Ring), and food creatures during the holidays!
+        // unless a Goblin Lure specifically summoned Rolf!
         const holidaySeason = isStockingSeason();
         const shouldSpawnSanta =
-          holidaySeason && (isChristmasDay() || Math.random() < 0.45);
+          !forcedRolf && holidaySeason && (isChristmasDay() || Math.random() < 0.45);
 
         if (shouldSpawnSanta && this.santa.triggerNow()) {
           this.lastVisitorSpawnMs = nowMs;
           fx.spawnedNowMs = nowMs;
         } else {
           // Pick one eligible ordinary creature not currently pinned and not burned today
-          const eligible = VISITOR_IDS.filter(
-            (id) => !this.pinned[id] && this.grabbed?.id !== id && this.burnedByDate[id] !== todayKey
-          );
+          const eligible = forcedRolf && !this.pinned.rolf && this.grabbed?.id !== 'rolf'
+            ? (['rolf'] as VisitorId[])
+            : VISITOR_IDS.filter(
+                (id) => !this.pinned[id] && this.grabbed?.id !== id && this.burnedByDate[id] !== todayKey
+              );
           if (eligible.length > 0) {
             const pick = eligible[Math.floor(Math.random() * eligible.length)];
             const xNorm =
@@ -495,13 +529,15 @@ export class ChimneyVisitorManager {
               targetY,
               lingerDuration: 20 + Math.random() * 6,
               dodgeTimer: 0,
-              hintText: null,
-              hintTimer: 0,
+              hintText: forcedRolf ? 'LURED ROLF!' : null,
+              hintTimer: forcedRolf ? 2.5 : 0,
               burnProgress: 0,
               droppedGift: false,
             };
-            this.lastVisitorSpawnMs = nowMs;
-            fx.spawnedNowMs = nowMs;
+            if (!catProwling && !forcedRolf) {
+              this.lastVisitorSpawnMs = nowMs;
+              fx.spawnedNowMs = nowMs;
+            }
             fx.audioEvents.push({ type: 'arrive', pan: clamp((xNorm - 0.5) * 1.4, -0.7, 0.7) });
           }
         }
@@ -554,12 +590,42 @@ export class ChimneyVisitorManager {
 
       if (r.phase === 'entering') {
         r.yNorm += 0.30 * safeDt;
-        if (r.yNorm >= r.targetY) {
+        // Unpetted prowling fat cat spots the intruder, casts giant shadow behind fire, and chases it off!
+        if (catProwling && !r.catScared && r.yNorm >= Math.min(0.16, r.targetY * 0.65)) {
+          r.catScared = true;
+          r.phase = 'leaving';
+          r.phaseTime = 0;
+          r.hintText = r.id === 'rolf' ? 'CAT GRABBED ROLF! PET CAT!' : 'SCARED BY CAT! PET CAT!';
+          r.hintTimer = 2.6;
+          this.catScaredRetrySec = 22 + Math.random() * 14;
+          fx.catScaredVisitor = {
+            id: r.id,
+            xNorm: r.xNorm,
+            yNorm: clamp(r.yNorm, 0.16, 0.44),
+            pan: clamp((r.xNorm - 0.5) * 1.4, -0.75, 0.75),
+          };
+        } else if (r.yNorm >= r.targetY) {
           r.yNorm = r.targetY;
           r.phase = 'lingering';
           r.phaseTime = 0;
         }
       } else if (r.phase === 'lingering') {
+        // If cat finishes dozing while a creature is still lingering, shadow ambushes it away!
+        if (catProwling && !r.catScared) {
+          r.catScared = true;
+          r.phase = 'leaving';
+          r.phaseTime = 0;
+          r.hintText = r.id === 'rolf' ? 'CAT GRABBED ROLF! PET CAT!' : 'SCARED BY CAT! PET CAT!';
+          r.hintTimer = 2.6;
+          this.catScaredRetrySec = 22 + Math.random() * 14;
+          fx.catScaredVisitor = {
+            id: r.id,
+            xNorm: r.xNorm,
+            yNorm: clamp(r.yNorm, 0.16, 0.44),
+            pan: clamp((r.xNorm - 0.5) * 1.4, -0.75, 0.75),
+          };
+        }
+
         // Subtle lively creature motion while hanging out in the chimney opening
         if (r.id === 'oswald') {
           r.xNorm = clamp(0.5 + Math.sin(this.animTime * 1.9) * 0.16, 0.24, 0.76);
@@ -574,7 +640,7 @@ export class ChimneyVisitorManager {
         // - Dubbi drops burlap bags / Xmas stockings
         // - Rolf drops The ONE Ring (1-in-10 when roasted)
         // - Oswald, Phatto, Crispy, Sizzle drop roastable food items!
-        if (!r.droppedGift && r.phaseTime >= 2.6) {
+        if (!r.catScared && !r.droppedGift && r.phaseTime >= 2.6) {
           if (r.id === 'dubbi') {
             r.droppedGift = true;
             r.hintText = isStockingSeason() ? 'DROPPED STOCKING!' : 'DROPPED A BAG!';
@@ -605,7 +671,8 @@ export class ChimneyVisitorManager {
           r.phaseTime = 0;
         }
       } else if (r.phase === 'leaving') {
-        r.yNorm -= 0.45 * safeDt;
+        const fleeSpeed = r.catScared ? 0.92 : 0.45;
+        r.yNorm -= fleeSpeed * safeDt;
         if (r.yNorm <= -0.18) {
           this.roamer = null;
         }

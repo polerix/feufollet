@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  CatGiftId,
   DecorItemId,
   FlameTechniqueId,
   isStockingSeason,
@@ -32,35 +33,73 @@ export const CrossedAxesIcon: React.FC<{ className?: string }> = ({
 /**
  * Black wrought-iron fire tool basket icon displayed when the sliding Tool Rack is rolled closed.
  */
-export const WroughtIronBasketIcon: React.FC<{ className?: string; open?: boolean }> = ({
-  className = 'w-7 h-10 shrink-0',
-  open = false,
-}) => (
+export const WroughtIronBasketIcon: React.FC<{
+  className?: string;
+  open?: boolean;
+  gilded?: boolean;
+}> = ({ className = 'w-7 h-10 shrink-0', open = false, gilded = false }) => (
   <svg viewBox="0 0 16 24" shapeRendering="crispEdges" aria-hidden="true" className={className}>
     {/* Curved wrought-iron arch handle at top */}
-    <rect x="4" y="1" width="8" height="1" fill="#4f4654" />
-    <rect x="3" y="2" width="1" height="4" fill="#2a242e" />
-    <rect x="12" y="2" width="1" height="4" fill="#4f4654" />
+    <rect x="4" y="1" width="8" height="1" fill={gilded ? '#ffd147' : '#4f4654'} />
+    <rect x="3" y="2" width="1" height="4" fill={gilded ? '#c28b22' : '#2a242e'} />
+    <rect x="12" y="2" width="1" height="4" fill={gilded ? '#ffd147' : '#4f4654'} />
     {/* Peeking poker loop & tool tips tucked inside the rolled iron basket */}
-    <rect x="6" y="4" width="2" height="3" fill="#6b5247" />
-    <rect x="9" y="5" width="2" height="2" fill="#9c6233" />
+    <rect x="6" y="4" width="2" height="3" fill={gilded ? '#ffe066' : '#6b5247'} />
+    <rect x="9" y="5" width="2" height="2" fill={gilded ? '#f2a93b' : '#9c6233'} />
     {/* Top riveted wrought-iron rim hoop */}
     <rect x="1" y="6" width="14" height="2" fill="#18141c" />
-    <rect x="2" y="6" width="12" height="1" fill={open ? '#f29230' : '#5e505c'} />
-    <rect x="3" y="7" width="1" height="1" fill="#8f787e" />
-    <rect x="12" y="7" width="1" height="1" fill="#8f787e" />
+    <rect x="2" y="6" width="12" height="1" fill={gilded ? '#ffd84d' : open ? '#f29230' : '#5e505c'} />
+    <rect x="3" y="7" width="1" height="1" fill={gilded ? '#fff3a8' : '#8f787e'} />
+    <rect x="12" y="7" width="1" height="1" fill={gilded ? '#fff3a8' : '#8f787e'} />
     {/* Vertical wrought-iron basket ribs */}
     <rect x="2" y="8" width="12" height="12" fill="#0d0a0f" />
-    <rect x="2" y="8" width="2" height="12" fill="#251f29" />
-    <rect x="5" y="8" width="2" height="12" fill="#1b161f" />
-    <rect x="9" y="8" width="2" height="12" fill="#1b161f" />
-    <rect x="12" y="8" width="2" height="12" fill="#251f29" />
+    <rect x="2" y="8" width="2" height="12" fill={gilded ? '#4a3614' : '#251f29'} />
+    <rect x="5" y="8" width="2" height="12" fill={gilded ? '#36270e' : '#1b161f'} />
+    <rect x="9" y="8" width="2" height="12" fill={gilded ? '#36270e' : '#1b161f'} />
+    <rect x="12" y="8" width="2" height="12" fill={gilded ? '#4a3614' : '#251f29'} />
     {/* Subtle warm firelight gleam along left basket edge */}
-    <rect x="2" y="9" width="1" height="10" fill={open ? '#ff9f38' : '#7a4a2b'} />
+    <rect x="2" y="9" width="1" height="10" fill={gilded ? '#ffe066' : open ? '#ff9f38' : '#7a4a2b'} />
     {/* Middle forged hoop strap */}
     <rect x="1" y="13" width="14" height="2" fill="#141017" />
-    <rect x="2" y="13" width="12" height="1" fill="#4d424f" />
+    <rect x="2" y="13" width="12" height="1" fill={gilded ? '#e8b638' : '#4d424f'} />
     {/* Bottom heavy forged iron base + little feet */}
+    <rect x="1" y="20" width="14" height="2" fill="#1b161f" />
+    <rect x="2" y="20" width="12" height="1" fill={gilded ? '#d9a42e' : '#524654'} />
+    <rect x="2" y="22" width="3" height="1" fill={gilded ? '#7a5210' : '#0b080d'} />
+    <rect x="11" y="22" width="3" height="1" fill={gilded ? '#7a5210' : '#0b080d'} />
+  </svg>
+);
+
+/**
+ * Symmetrical black wrought-iron hearth menu handle icon displayed on the far-left edge
+ * opposite the right-edge Tool Basket when the Tool Menu is minimised.
+ */
+export const HearthMenuTabIcon: React.FC<{ className?: string; hovered?: boolean }> = ({
+  className = 'w-7 h-10 shrink-0',
+  hovered = false,
+}) => (
+  <svg viewBox="0 0 16 24" shapeRendering="crispEdges" aria-hidden="true" className={className}>
+    {/* Forged wrought-iron arch ring at top */}
+    <rect x="4" y="1" width="8" height="1" fill="#4f4654" />
+    <rect x="3" y="2" width="1" height="3" fill="#4f4654" />
+    <rect x="12" y="2" width="1" height="3" fill="#2a242e" />
+    {/* Top riveted wrought-iron plate header */}
+    <rect x="1" y="5" width="14" height="2" fill="#18141c" />
+    <rect x="2" y="5" width="12" height="1" fill={hovered ? '#f29230' : '#5e505c'} />
+    <rect x="3" y="6" width="1" height="1" fill="#8f787e" />
+    <rect x="12" y="6" width="1" height="1" fill="#8f787e" />
+    {/* Forged iron body frame */}
+    <rect x="2" y="7" width="12" height="13" fill="#0d0a0f" />
+    <rect x="2" y="7" width="1" height="13" fill="#251f29" />
+    <rect x="13" y="7" width="1" height="13" fill={hovered ? '#ff9f38' : '#7a4a2b'} />
+    {/* Miniature Amiga Workbench menu bars + hearth flame glyph */}
+    <rect x="4" y="9" width="8" height="2" fill={hovered ? '#ffd166' : '#c98842'} />
+    <rect x="4" y="13" width="6" height="1" fill="#8f787e" />
+    <rect x="4" y="15" width="8" height="1" fill="#b8a296" />
+    <rect x="4" y="17" width="5" height="1" fill="#8f787e" />
+    {/* Tiny glowing ember pip */}
+    <rect x="10" y="17" width="2" height="2" fill={hovered ? '#ff6a1a' : '#b84214'} />
+    {/* Bottom heavy forged iron base + feet */}
     <rect x="1" y="20" width="14" height="2" fill="#1b161f" />
     <rect x="2" y="20" width="12" height="1" fill="#524654" />
     <rect x="2" y="22" width="3" height="1" fill="#0b080d" />
@@ -74,22 +113,41 @@ export const WroughtIronBasketIcon: React.FC<{ className?: string; open?: boolea
 export const ToolIcon: React.FC<{
   tool: StickToolKind;
   active?: boolean;
+  gilded?: boolean;
   className?: string;
-}> = ({ tool, active = false, className = 'w-6 h-6 shrink-0' }) => {
+}> = ({ tool, active = false, gilded = false, className = 'w-6 h-6 shrink-0' }) => {
   if (tool === 'poker') {
     return (
       <svg viewBox="0 0 20 20" shapeRendering="crispEdges" aria-hidden="true" className={className}>
-        <rect x="8" y="1" width="4" height="1" fill="#4f4652" />
-        <rect x="7" y="2" width="1" height="2" fill="#2c2630" />
-        <rect x="12" y="2" width="1" height="2" fill="#4f4652" />
-        <rect x="8" y="4" width="4" height="1" fill="#1b171f" />
-        <rect x="9" y="5" width="2" height="13" fill="#131016" />
-        <rect x="8" y="5" width="1" height="12" fill={active ? '#f59836' : '#634c43'} />
-        <rect x="11" y="5" width="1" height="11" fill="#070508" />
-        <rect x="7" y="9" width="6" height="1" fill="#3a323e" />
-        <rect x="5" y="14" width="4" height="2" fill="#131016" />
-        <rect x="5" y="13" width="1" height="2" fill={active ? '#ff9e38' : '#4a404c'} />
-        <rect x="9" y="17" width="2" height="2" fill={active ? '#ff8e24' : '#3a313d'} />
+        <rect x="8" y="1" width="4" height="1" fill={gilded ? '#ffd84d' : '#4f4652'} />
+        <rect x="7" y="2" width="1" height="2" fill={gilded ? '#c28b22' : '#2c2630'} />
+        <rect x="12" y="2" width="1" height="2" fill={gilded ? '#ffd84d' : '#4f4652'} />
+        <rect x="8" y="4" width="4" height="1" fill={gilded ? '#a67214' : '#1b171f'} />
+        <rect x="9" y="5" width="2" height="13" fill={gilded ? '#3a2b14' : '#131016'} />
+        <rect
+          x="8"
+          y="5"
+          width="1"
+          height="12"
+          fill={gilded ? '#ffe066' : active ? '#f59836' : '#634c43'}
+        />
+        <rect x="11" y="5" width="1" height="11" fill={gilded ? '#7a5416' : '#070508'} />
+        <rect x="7" y="9" width="6" height="1" fill={gilded ? '#ffd84d' : '#3a323e'} />
+        <rect x="5" y="14" width="4" height="2" fill={gilded ? '#b57e18' : '#131016'} />
+        <rect
+          x="5"
+          y="13"
+          width="1"
+          height="2"
+          fill={gilded ? '#fff3a8' : active ? '#ff9e38' : '#4a404c'}
+        />
+        <rect
+          x="9"
+          y="17"
+          width="2"
+          height="2"
+          fill={gilded ? '#ffe066' : active ? '#ff8e24' : '#3a313d'}
+        />
       </svg>
     );
   }
@@ -97,17 +155,63 @@ export const ToolIcon: React.FC<{
   if (tool === 'pointy_stick') {
     return (
       <svg viewBox="0 0 20 20" shapeRendering="crispEdges" aria-hidden="true" className={className}>
-        {/* Sharply whittled pale wooden spear point */}
-        <rect x="9" y="1" width="2" height="2" fill={active ? '#ffd166' : '#faf0d7'} />
-        <rect x="8" y="3" width="4" height="2" fill="#e8c692" />
-        <rect x="9" y="3" width="2" height="2" fill="#faf0d7" />
-        <rect x="8" y="5" width="4" height="2" fill="#c79558" />
+        {/* Sharply whittled wooden / gilded spear point */}
+        <rect x="9" y="1" width="2" height="2" fill={gilded ? '#fff3a8' : active ? '#ffd166' : '#faf0d7'} />
+        <rect x="8" y="3" width="4" height="2" fill={gilded ? '#ffd147' : '#e8c692'} />
+        <rect x="9" y="3" width="2" height="2" fill={gilded ? '#fff3a8' : '#faf0d7'} />
+        <rect x="8" y="5" width="4" height="2" fill={gilded ? '#c28b22' : '#c79558'} />
         {/* Bark-wrapped carved wooden shaft */}
         <rect x="8" y="7" width="4" height="12" fill="#2b150c" />
         <rect x="9" y="7" width="2" height="12" fill="#7a4523" />
-        <rect x="8" y="7" width="1" height="11" fill="#b8763e" />
+        <rect x="8" y="7" width="1" height="11" fill={gilded ? '#e8b638' : '#b8763e'} />
+        {gilded && <rect x="8" y="10" width="4" height="1" fill="#ffd84d" />}
         {/* Tiny twig notch */}
         <rect x="11" y="12" width="2" height="1" fill="#593018" />
+      </svg>
+    );
+  }
+
+  if (tool === 'petting_hand') {
+    return (
+      <svg viewBox="0 0 20 20" shapeRendering="crispEdges" aria-hidden="true" className={className}>
+        {/* Cozy burgundy knitted cuff */}
+        <rect x="6" y="14" width="8" height="4" fill="#3a161e" />
+        <rect x="7" y="15" width="6" height="2" fill="#8c2d3b" />
+        <rect x="7" y="14" width="6" height="1" fill="#b84a58" />
+        {/* Open warm petting hand */}
+        <rect x="5" y="7" width="10" height="7" fill="#4a281c" />
+        <rect x="6" y="8" width="8" height="6" fill="#f0ba92" />
+        <rect x="7" y="9" width="6" height="4" fill="#ffd4b3" />
+        {/* Gentle fingers & thumb */}
+        <rect x="5" y="3" width="2" height="5" fill="#f0ba92" />
+        <rect x="8" y="2" width="2" height="6" fill="#ffd4b3" />
+        <rect x="11" y="2" width="2" height="6" fill="#ffd4b3" />
+        <rect x="14" y="4" width="2" height="5" fill="#e0a47c" />
+        <rect x="3" y="9" width="3" height="3" fill="#f0ba92" />
+        {/* Warm little heart sparkle when active */}
+        {active && <rect x="9" y="10" width="2" height="2" fill="#ff7aa8" />}
+      </svg>
+    );
+  }
+
+  if (tool === 'cat_wand') {
+    return (
+      <svg viewBox="0 0 20 20" shapeRendering="crispEdges" aria-hidden="true" className={className}>
+        {/* Carved wooden wand diagonal shaft */}
+        <path d="M3 16h2v2H3zM5 14h2v2H5zM7 12h2v2H7zM9 10h2v2H9zM11 8h2v2h-2zM13 6h2v2h-2z" fill="#b8763e" />
+        <path d="M4 17h2v1H4zM6 15h2v1H6zM8 13h2v1H8zM10 11h2v1h-2zM12 9h2v1h-2z" fill="#6b391a" />
+        {/* Wand eyelet + dangling cat string */}
+        <rect x="14" y="5" width="2" height="2" fill="#ffd84d" />
+        <rect x="15" y="7" width="1" height="4" fill="#f0e4d4" />
+        <rect x="14" y="11" width="1" height="2" fill="#f0e4d4" />
+        {/* Brass jingle bell */}
+        <rect x="13" y="12" width="3" height="2" fill="#ffd84d" />
+        <rect x="14" y="13" width="1" height="1" fill="#8f5a10" />
+        {/* Colorful feathered pom-pom lure */}
+        <rect x="12" y="14" width="5" height="3" fill="#ff5ca8" />
+        <rect x="11" y="15" width="2" height="3" fill="#5ce8d8" />
+        <rect x="15" y="15" width="3" height="3" fill="#ffe066" />
+        <rect x="13" y="16" width="2" height="3" fill="#ff3b7f" />
       </svg>
     );
   }
@@ -764,4 +868,79 @@ export const FlameTechniqueIcon: React.FC<{
     </svg>
   );
 };
+
+/**
+ * Colorful coiled plastic cat spring toy icon (tosses onto hearth to distract the cat).
+ */
+export const CatSpringIcon: React.FC<{ className?: string }> = ({
+  className = 'w-6 h-6 shrink-0',
+}) => (
+  <svg viewBox="0 0 20 20" shapeRendering="crispEdges" aria-hidden="true" className={className}>
+    <rect x="2" y="6" width="3" height="8" fill="#180d14" />
+    <rect x="3" y="7" width="2" height="6" fill="#ff5ca8" />
+    <rect x="5" y="5" width="3" height="10" fill="#180d14" />
+    <rect x="6" y="6" width="2" height="8" fill="#5ce8d8" />
+    <rect x="9" y="5" width="3" height="10" fill="#180d14" />
+    <rect x="10" y="6" width="2" height="8" fill="#ffe066" />
+    <rect x="13" y="5" width="3" height="10" fill="#180d14" />
+    <rect x="14" y="6" width="2" height="8" fill="#ff5ca8" />
+    <rect x="16" y="7" width="2" height="6" fill="#5ce8d8" />
+    {/* Diagonal wire highlights */}
+    <rect x="4" y="7" width="2" height="1" fill="#ffffff" />
+    <rect x="8" y="6" width="2" height="1" fill="#ffffff" />
+    <rect x="12" y="6" width="2" height="1" fill="#ffffff" />
+  </svg>
+);
+
+/**
+ * Crisp 20x20 pixel-art sprites for rare gifts brought by the fat cat as Cat Favor grows.
+ */
+export const CatGiftIcon: React.FC<{ gift: CatGiftId; className?: string }> = ({
+  gift,
+  className = 'w-6 h-6 shrink-0',
+}) => {
+  if (gift === 'golden_coal') {
+    return (
+      <svg viewBox="0 0 20 20" shapeRendering="crispEdges" aria-hidden="true" className={className}>
+        <rect x="4" y="5" width="12" height="10" fill="#3a2304" />
+        <rect x="5" y="6" width="10" height="8" fill="#c98e14" />
+        <rect x="6" y="6" width="6" height="4" fill="#ffd84d" />
+        <rect x="7" y="7" width="3" height="2" fill="#fff8c4" />
+        <rect x="10" y="10" width="4" height="3" fill="#ff9e1c" />
+        <rect x="3" y="3" width="2" height="2" fill="#fff4a8" />
+        <rect x="15" y="4" width="2" height="2" fill="#ffd84d" />
+      </svg>
+    );
+  }
+  if (gift === 'double_drop_charm') {
+    return (
+      <svg viewBox="0 0 20 20" shapeRendering="crispEdges" aria-hidden="true" className={className}>
+        <rect x="8" y="2" width="4" height="2" fill="#ffd84d" />
+        <rect x="5" y="4" width="10" height="12" fill="#102742" />
+        <rect x="6" y="5" width="8" height="10" fill="#2c8fe8" />
+        <rect x="7" y="6" width="6" height="8" fill="#78e8ff" />
+        <rect x="8" y="7" width="4" height="3" fill="#ffffff" />
+        <rect x="9" y="11" width="2" height="2" fill="#ffd84d" />
+        <rect x="3" y="7" width="2" height="2" fill="#78e8ff" />
+        <rect x="15" y="10" width="2" height="2" fill="#78e8ff" />
+      </svg>
+    );
+  }
+  // goblin_lure
+  return (
+    <svg viewBox="0 0 20 20" shapeRendering="crispEdges" aria-hidden="true" className={className}>
+      <rect x="8" y="2" width="4" height="2" fill="#b8763e" />
+      <rect x="5" y="4" width="10" height="12" fill="#182e12" />
+      <rect x="6" y="5" width="8" height="10" fill="#3a8c2c" />
+      <rect x="3" y="7" width="3" height="2" fill="#62c449" />
+      <rect x="14" y="7" width="3" height="2" fill="#62c449" />
+      <rect x="7" y="7" width="2" height="2" fill="#ffe04c" />
+      <rect x="11" y="7" width="2" height="2" fill="#ffe04c" />
+      <rect x="7" y="11" width="6" height="2" fill="#9aff78" />
+      <rect x="8" y="11" width="1" height="2" fill="#182e12" />
+      <rect x="11" y="11" width="1" height="2" fill="#182e12" />
+    </svg>
+  );
+};
+
 

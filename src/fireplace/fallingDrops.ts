@@ -71,8 +71,9 @@ export interface DropUpdateFx {
 }
 
 export interface DropReleaseResult {
-  action: 'none' | 'stashed' | 'burned' | 'hung_bag' | 'stashed_coal_bundle';
+  action: 'none' | 'stashed' | 'burned' | 'hung_bag' | 'stashed_coal_bundle' | 'fed_cat';
   kind?: FallingDropKind;
+  triagedOut?: StorableItemId;
   pan: number;
 }
 
@@ -124,6 +125,40 @@ export class FallingDropManager {
 
   public isDraggingDrop(): boolean {
     return this.grabbedId !== null;
+  }
+
+  /**
+   * Finds the best unpicked, landed drop for the fat hearth cat to reach out and snatch!
+   * Prioritizes mice (rats) fastest, then any other uncollected drop the player is slow to grab.
+   */
+  public getSnatchableDrop(minRatAge = 1.8, minOtherAge = 3.8): FallingDropItem | null {
+    let bestRat: FallingDropItem | null = null;
+    let bestOther: FallingDropItem | null = null;
+    for (const d of this.drops) {
+      if (d.id === this.grabbedId || !d.landed) continue;
+      if (d.kind === 'rat' && d.unpickedSec >= minRatAge) {
+        if (!bestRat || d.unpickedSec > bestRat.unpickedSec) bestRat = d;
+      } else if (d.kind !== 'coal' && d.kind !== 'coal_bundle_16' && d.unpickedSec >= minOtherAge) {
+        if (!bestOther || d.unpickedSec > bestOther.unpickedSec) bestOther = d;
+      }
+    }
+    return bestRat ?? bestOther;
+  }
+
+  public isDropStillStealable(id: number): boolean {
+    if (this.grabbedId === id) return false;
+    return this.drops.some((d) => d.id === id);
+  }
+
+  /**
+   * Removes and returns a drop snatched by the fat cat's fast paw (if the player didn't grab it first).
+   */
+  public stealDropById(id: number): FallingDropItem | null {
+    if (this.grabbedId === id) return null;
+    const idx = this.drops.findIndex((d) => d.id === id);
+    if (idx < 0) return null;
+    const [stolen] = this.drops.splice(idx, 1);
+    return stolen;
   }
 
   public addCallout(text: string, xNorm: number, yNorm: number, color = '#ffd166'): void {
@@ -284,7 +319,9 @@ export class FallingDropManager {
     isStickEmpty: (kind: ConsumableToolId) => boolean,
     canStashExtra: boolean,
     canAddExtraBag: boolean,
-    bagsExpandedUnlocked: boolean
+    bagsExpandedUnlocked: boolean,
+    canAutoTriage?: (kind: StorableItemId) => StorableItemId | null,
+    isOverCatZone?: (nx: number, ny: number) => boolean
   ): DropReleaseResult {
     if (this.grabbedId === null) return { action: 'none', pan: 0 };
     const idx = this.drops.findIndex((d) => d.id === this.grabbedId);
@@ -394,6 +431,17 @@ export class FallingDropManager {
     if (item.kind === 'coal') {
       if (hitBagBox) {
         if (!canStashExtra) {
+          const victim = canAutoTriage ? canAutoTriage('coal') : null;
+          if (victim) {
+            this.drops.splice(idx, 1);
+            this.addCallout(
+              `TRIAGE: ${getDropLabel(victim)} -> COAL!`,
+              hitBagBox.cx,
+              Math.max(0.16, hitBagBox.cy),
+              '#ffe066'
+            );
+            return { action: 'stashed', kind: 'coal', triagedOut: victim, pan };
+          }
           item.landed = false;
           item.targetY = clamp(0.75 + Math.random() * 0.07, 0.72, 0.85);
           item.vy = 0.05;
@@ -425,10 +473,29 @@ export class FallingDropManager {
       return { action: 'none', pan };
     }
 
+    // 0b. Dropping a Rat onto the fat cat feeds it for a big Cat Favor boost!
+    if (item.kind === 'rat' && isOverCatZone && isOverCatZone(item.xNorm, item.yNorm)) {
+      this.drops.splice(idx, 1);
+      this.addCallout('FED RAT TO CAT! +FAVOR!', item.xNorm, Math.max(0.24, item.yNorm - 0.06), '#ffda78');
+      return { action: 'fed_cat', kind: 'rat', pan };
+    }
+
     // 1. Check if dropped into any hanging Xmas Stocking or Burlap Sack -> restocks pointy stick or stores extra (4 per bag!)
     if (hitBagBox) {
       const emptyStick = isStickEmpty(item.kind);
       if (!emptyStick && !canStashExtra) {
+        // Full-Bag Auto-Triage: rarer drops automatically swap out the most common lower-rarity stored item!
+        const victim = canAutoTriage ? canAutoTriage(item.kind) : null;
+        if (victim) {
+          this.drops.splice(idx, 1);
+          this.addCallout(
+            `TRIAGE: ${getDropLabel(victim)} -> ${getDropLabel(item.kind)}!`,
+            hitBagBox.cx,
+            Math.max(0.16, hitBagBox.cy),
+            '#ffe066'
+          );
+          return { action: 'stashed', kind: item.kind, triagedOut: victim, pan };
+        }
         // Strictly 4 items per bag — refuse extra storage until more bags are hung!
         item.landed = false;
         item.targetY = clamp(0.75 + Math.random() * 0.07, 0.72, 0.85);
@@ -478,7 +545,8 @@ export class FallingDropManager {
     unlockedRegularConsumables: Array<Exclude<ConsumableToolId, 'one_ring'>>,
     depletedRegularConsumables: Array<Exclude<ConsumableToolId, 'one_ring'>>,
     displayW: number,
-    displayH: number
+    displayH: number,
+    doubleDropActive = false
   ): DropUpdateFx {
     const safeDt = Math.min(dt, 0.08);
     this.animTime += safeDt;
@@ -489,19 +557,22 @@ export class FallingDropManager {
       sparkBursts: [],
     };
 
-    // Periodic drop roll for regular items (1/2 chance per roll; never spawns One Ring here)
+    // Periodic drop roll for regular items (1/2 chance per roll; Double-Drop Charm spawns 2 drops!)
     if (unlockedRegularConsumables.length > 0) {
       this.dropRollTimer -= safeDt;
       if (this.dropRollTimer <= 0) {
-        this.dropRollTimer = 26 + Math.random() * 20;
-        // 1/2 time (50% chance) an item drops!
-        if (Math.random() < 0.5) {
+        this.dropRollTimer = doubleDropActive ? 18 + Math.random() * 14 : 26 + Math.random() * 20;
+        if (Math.random() < (doubleDropActive ? 0.72 : 0.5)) {
           const pool =
             depletedRegularConsumables.length > 0 && Math.random() < 0.65
               ? depletedRegularConsumables
               : unlockedRegularConsumables;
           const pick = pool[Math.floor(Math.random() * pool.length)];
           this.spawnDrop(pick);
+          if (doubleDropActive) {
+            const pick2 = pool[Math.floor(Math.random() * pool.length)];
+            this.spawnDrop(pick2, clamp(0.24 + Math.random() * 0.52, 0.16, 0.84), 0.04);
+          }
         }
       }
     }
@@ -894,6 +965,43 @@ export class FallingDropManager {
         ctx.fillText(c.text, cx, cy);
       }
       ctx.restore();
+    }
+
+    // Subtle crisp pixel Drop Rescue Edge Glint along left/right rim when unpicked drops rest on the hearth!
+    const unpicked = this.drops.filter((d) => d.id !== this.grabbedId && d.landed);
+    if (unpicked.length > 0) {
+      let leftUrgent = 0;
+      let rightUrgent = 0;
+      for (const d of unpicked) {
+        const timeLeft = Math.max(0, DROP_BURN_LIMIT_SEC - d.unpickedSec);
+        const urgency = timeLeft <= 6 ? 2 : 1;
+        if (d.xNorm <= 0.5) leftUrgent = Math.max(leftUrgent, urgency);
+        if (d.xNorm >= 0.5) rightUrgent = Math.max(rightUrgent, urgency);
+      }
+
+      const drawEdgeGlint = (side: 'left' | 'right', urgency: number) => {
+        if (urgency <= 0) return;
+        const speed = urgency === 2 ? 12 : 5.5;
+        const pulse = 0.22 + (0.5 + 0.5 * Math.sin(this.animTime * speed)) * (urgency === 2 ? 0.55 : 0.32);
+        const edgeX = side === 'left' ? 0 : displayW - px * 2;
+        const barH = Math.round(displayH * 0.28);
+        const barY = Math.round(displayH * 0.54);
+        ctx.save();
+        ctx.globalAlpha = pulse;
+        ctx.fillStyle = urgency === 2 ? '#ff6424' : '#ffd859';
+        ctx.fillRect(edgeX, barY, px * 1.4, barH);
+        ctx.fillStyle = '#fff9d6';
+        ctx.fillRect(
+          side === 'left' ? 0 : displayW - px * 0.8,
+          barY + Math.round(barH * 0.25),
+          px * 0.8,
+          Math.round(barH * 0.5)
+        );
+        ctx.restore();
+      };
+
+      drawEdgeGlint('left', leftUrgent);
+      drawEdgeGlint('right', rightUrgent);
     }
   }
 }

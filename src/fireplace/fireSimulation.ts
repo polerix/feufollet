@@ -14,13 +14,18 @@ import { IronFirePoker } from './ironPoker';
 import { FallingDropKind, FallingDropManager } from './fallingDrops';
 import { FlameTechniqueId, ProceduralFlameEngine } from './proceduralFlames';
 import {
+  BagStorage,
   BurnedVisitorsMap,
+  CatGiftId,
   ConsumableStock,
   ConsumableToolId,
+  createEmptyBagStorage,
   createEmptyConsumableStock,
   DecorItemId,
   DecorOffsets,
   DEFAULT_DECOR_STATE,
+  findAutoTriageVictim,
+  getStreakTier,
   HearthDecorState,
   isConsumableTool,
   isStockingSeason,
@@ -31,13 +36,17 @@ import {
   PinnedVisitorsMap,
   SMILE_FOOD_IDS,
   SmileFoodId,
+  SMILES_FOR_GILDED_TOOLS,
+  SMILES_FOR_GRAND_MANTEL,
   SMILES_TO_UNLOCK_EXTRA_BAGS,
   StickToolKind,
+  StorableItemId,
   VisitorId,
   WOOD_PROFILES,
   WoodChoice,
 } from './progression';
 import { ChimneyVisitorManager, VisitorAudioEvent } from './chimneyVisitors';
+import { CatAudioEvent, HearthCat } from './hearthCat';
 
 export interface FireStats {
   fuel: number;        // 0.0 (off) .. 0.20 (smoldering embers) .. 1.0 (roaring blaze)
@@ -55,6 +64,7 @@ export type StickFxKind = 'sizzle' | 'voodoo' | 'one_ring' | 'burn';
 export interface DropEventPayload {
   type: 'landed' | 'stashed' | 'burned' | 'hung_bag' | 'stashed_coal_bundle';
   kind: FallingDropKind;
+  triagedOut?: StorableItemId;
   pan: number;
 }
 
@@ -66,6 +76,7 @@ export interface PokerActionResult {
   grabbedDecor: boolean;
   grabbedVisitor: boolean;
   grabbedDrop?: boolean;
+  grabbedCat?: boolean;
   wrongStickVisitor?: boolean;
 }
 
@@ -76,6 +87,7 @@ type LogKind =
   | 'birch_split'
   | 'charred_knot'
   | 'coal'
+  | 'golden_coal'
   | 'log_chunk';
 
 export type BurnStage =
@@ -145,6 +157,9 @@ interface BurningPaper {
 function getKindProfile(kind: LogKind) {
   if (kind === 'log_chunk') {
     return { burnRate: 1.38, heatMult: 1.06, brightnessMult: 1.0, sparkMult: 1.25, crackleMult: 1.15 };
+  }
+  if (kind === 'golden_coal') {
+    return { burnRate: 0.14, heatMult: 1.72, brightnessMult: 1.15, sparkMult: 1.85, crackleMult: 0.55 };
   }
   const p = WOOD_PROFILES[kind];
   return {
@@ -468,16 +483,26 @@ export class FireplaceSimulation {
   private onDropEvent?: (ev: DropEventPayload) => void;
   private onVoodooGhost?: (pan: number) => void;
   private onPerfectCook?: (food: SmileFoodId, pan: number) => void;
+  private onCatAudio?: (event: CatAudioEvent, pan: number) => void;
+  private onCatFavorGain?: (delta: number) => void;
+  private onCatGiftReceived?: (gift: CatGiftId) => void;
+  private onFeedCatStickRat?: () => void;
+
+  // Enormous fat hearth cat: zooms in/out, plays with wand & spring, gives rare gifts at high favor!
+  private hearthCat = new HearthCat();
 
   // Falling item drops (1/2 regular, 1/10 goblin One Ring, Dubbi bags, Santa coal) & seasonal stocking/burlap sack count
   private drops = new FallingDropManager();
   private unlockedRegularConsumables: Array<Exclude<ConsumableToolId, 'one_ring'>> = [];
   private depletedRegularConsumables: Array<Exclude<ConsumableToolId, 'one_ring'>> = [];
   private toolStock: ConsumableStock = createEmptyConsumableStock();
+  private sackStorage: BagStorage = createEmptyBagStorage();
   private sackItemCount = 0;
   private extraBags = 0;
   private maxBagCapacity = ITEMS_PER_BAG * 2;
   private smileCount = 0;
+  private roastStreak = 0;
+  private doubleDropActive = false;
 
   private fuel = 0.64;
   private speed = 1.0;
@@ -572,15 +597,65 @@ export class FireplaceSimulation {
     toolStock: ConsumableStock,
     extraBags = 0,
     maxBagCapacity = ITEMS_PER_BAG * 2,
-    smileCount = 0
+    smileCount = 0,
+    sackStorage?: BagStorage
   ): void {
     this.unlockedRegularConsumables = unlockedRegular;
     this.depletedRegularConsumables = depletedRegular;
     this.sackItemCount = sackItemCount;
     this.toolStock = { ...toolStock };
+    if (sackStorage) {
+      this.sackStorage = { ...sackStorage };
+    }
     this.extraBags = extraBags;
     this.maxBagCapacity = maxBagCapacity;
     this.smileCount = smileCount;
+    this.poker.setGilded(smileCount >= SMILES_FOR_GILDED_TOOLS);
+  }
+
+  public setCatAudioCallback(cb?: (event: CatAudioEvent, pan: number) => void): void {
+    this.onCatAudio = cb;
+  }
+
+  public setCatMetaCallbacks(
+    onFavorGain?: (delta: number) => void,
+    onGiftReceived?: (gift: CatGiftId) => void,
+    onFeedCatStickRat?: () => void
+  ): void {
+    this.onCatFavorGain = onFavorGain;
+    this.onCatGiftReceived = onGiftReceived;
+    this.onFeedCatStickRat = onFeedCatStickRat;
+  }
+
+  public setCatFavor(favor: number): void {
+    this.hearthCat.setFavor(favor);
+  }
+
+  public setRoastStreak(streak: number): void {
+    this.roastStreak = Math.max(0, streak);
+  }
+
+  public setDoubleDropActive(active: boolean): void {
+    this.doubleDropActive = active;
+  }
+
+  public tossCatSpring(): { tossed: boolean; pan: number } {
+    const res = this.hearthCat.tossSpring();
+    this.onCatAudio?.('boing', res.pan);
+    this.drops.addCallout('TOSSED SPRING TOY!', 0.5, 0.72, '#78f0e8');
+    return res;
+  }
+
+  public triggerGoblinLure(): boolean {
+    const ok = this.visitors.triggerGoblinLure();
+    if (ok) {
+      this.drops.addCallout('GOBLIN LURE SET! ROLF INCOMING!', 0.5, 0.24, '#9aff78');
+    }
+    return ok;
+  }
+
+  public isPointOverCat(normX: number, normY: number): boolean {
+    return this.hearthCat.hitTest(normX, normY);
   }
 
   public isPointOverDrop(normX: number, normY: number): boolean {
@@ -589,6 +664,12 @@ export class FireplaceSimulation {
 
   public setCareScore(score: number): void {
     this.careScore = Math.max(this.careScore, Math.max(0, score));
+  }
+
+  public addCareBonus(delta: number): void {
+    if (delta > 0) {
+      this.careScore += delta;
+    }
   }
 
   public setMagicTheme(theme: MagicFireTheme): void {
@@ -1034,16 +1115,18 @@ export class FireplaceSimulation {
     const base = {
       id: this.nextLogId++,
       kind,
-      isPart: kind === 'coal', // coal lumps burn directly through chunk -> glowing coal -> ash -> null
-      burnStage: (kind === 'coal' ? 'separate_thirds' : 'log') as BurnStage,
+      isPart: kind === 'coal' || kind === 'golden_coal',
+      burnStage: (kind === 'coal' || kind === 'golden_coal' ? 'separate_thirds' : 'log') as BurnStage,
       vx: 0,
       vy: 0,
       vSlope: 0,
       endSide: (Math.random() < 0.5 ? -1 : 1) as -1 | 1,
       seed: Math.floor(Math.random() * 1000),
-      charAge: kind === 'charred_knot' ? 0.14 : kind === 'coal' ? 0.2 : 0.0,
+      charAge: kind === 'charred_knot' ? 0.14 : kind === 'coal' || kind === 'golden_coal' ? 0.2 : 0.0,
       resource:
-        kind === 'coal'
+        kind === 'golden_coal'
+          ? 0.52
+          : kind === 'coal'
           ? 0.42
           : kind === 'round_oak'
           ? 1.12
@@ -1057,7 +1140,7 @@ export class FireplaceSimulation {
       crackleMult: prof.crackleMult,
     };
 
-    if (kind === 'coal') {
+    if (kind === 'coal' || kind === 'golden_coal') {
       return {
         ...base,
         cx: clamp(sideBias * 1.15, -0.32, 0.32),
@@ -1195,10 +1278,40 @@ export class FireplaceSimulation {
   }
 
   /**
+   * Tosses a rare Cat-gifted Golden Coal into the firebox — burns ultra-slow with golden sparks & 2x Care gain!
+   */
+  public tossGoldenCoal(): FireStats {
+    this.unattendedSec = 0;
+    this.careScore += 6.0;
+    if (!this.fireLit) {
+      this.fireLit = true;
+      this.visitors.notifyFireToggled(true);
+    }
+    this.flareBoost = clamp(this.flareBoost + 0.32, 0, 0.78);
+
+    const { cavityW, center } = this.getCavityMetrics();
+    const spec = this.generateNextLogSpec('golden_coal');
+    const dropX = center + spec.cx * cavityW;
+    const targetY = this.hearthY - 1 - spec.yFromBase;
+
+    this.fallingLogs.push({
+      spec,
+      x: dropX,
+      y: Math.max(4, targetY - 14),
+      targetY,
+      vy: 15,
+      widthPx: clamp(Math.round(cavityW * spec.length), 6, 16),
+    });
+
+    this.drops.addCallout('GOLDEN COAL! 2X CARE!', 0.5, 0.56, '#ffe066');
+    this.fuel = clamp(Math.max(this.fuel + 0.12, this.computeFuelFromWoodResources() + 0.1), 0.20, 1.0);
+    return this.getStats();
+  }
+
+  /**
    * Activates the active stick tool at pointerdown:
-   * - First checks if pointer hits an active or pinned chimney visitor (requires matching stick!)
-   * - Monkey Hand: checks if a placed decoration is grabbed (recording exact grab origin for gravity pivot)
-   * - Poker: checks if a log/third is hooked (recording exact hitT along the log for gravity pivot)
+   * - First checks the fat cat (Petting Hand or Monkey Paw pets it; Rat on a Stick feeds it!)
+   * - Then falling drops (Pointy Stick), chimney visitors, Monkey Hand decor, or Iron Poker logs.
    */
   public beginPokerInteraction(normX: number, normY: number): PokerActionResult {
     this.unattendedSec = 0;
@@ -1213,6 +1326,64 @@ export class FireplaceSimulation {
 
     const tool = this.poker.getTool();
     const cellSize = Math.min(this.viewportW / Math.max(1, this.gridW), this.viewportH / Math.max(1, this.gridH));
+
+    // -1. Check the really fat hearth cat along the bottom rim FIRST
+    const catGrab = this.hearthCat.tryGrab(normX, normY, tool);
+    if (catGrab.grabbed) {
+      this.grabbedLogId = null;
+      this.grabbedDecorId = null;
+      this.onCatAudio?.('meow', catGrab.pan);
+      if (catGrab.creepyRubs) {
+        this.drops.addCallout('CREEPY GOOD RUBS~', normX, 0.74, '#ffd180');
+      }
+      return {
+        insideFirebox: false,
+        hitWood: false,
+        crackedWood: false,
+        grabbedLog: false,
+        grabbedDecor: false,
+        grabbedVisitor: false,
+        grabbedDrop: false,
+        grabbedCat: true,
+      };
+    }
+    if (catGrab.fedRat) {
+      this.grabbedLogId = null;
+      this.grabbedDecorId = null;
+      this.poker.release();
+      this.onCatAudio?.('snatch', catGrab.pan);
+      this.onFeedCatStickRat?.();
+      if (catGrab.favorGain) this.onCatFavorGain?.(catGrab.favorGain);
+      if (catGrab.gift) {
+        this.onCatAudio?.('gift', catGrab.pan);
+        this.onCatGiftReceived?.(catGrab.gift);
+      }
+      this.drops.addCallout('FED RAT TO CAT! +22 FAVOR!', normX, 0.72, '#ffe066');
+      return {
+        insideFirebox: false,
+        hitWood: false,
+        crackedWood: false,
+        grabbedLog: false,
+        grabbedDecor: false,
+        grabbedVisitor: false,
+        grabbedDrop: false,
+        grabbedCat: true,
+      };
+    }
+    if (catGrab.rejectedTool && tool !== 'cat_wand') {
+      this.drops.addCallout('USE PETTING HAND OR MONKEY PAW!', normX, 0.74, '#ffae66');
+      this.onCatAudio?.('leave', catGrab.pan);
+      return {
+        insideFirebox: false,
+        hitWood: false,
+        crackedWood: false,
+        grabbedLog: false,
+        grabbedDecor: false,
+        grabbedVisitor: false,
+        grabbedDrop: false,
+        grabbedCat: false,
+      };
+    }
 
     // 0. Check falling/hearth collectible items first (requires Pointy Stick to pick up; cannot pick up stockings/bags!)
     const hitDrop = this.drops.hitTest(normX, normY);
@@ -1467,6 +1638,7 @@ export class FireplaceSimulation {
     movedDecor: boolean;
     movedVisitor: boolean;
     movedDrop: boolean;
+    pettedCat?: boolean;
     scrapedFirebox: boolean;
   } {
     this.unattendedSec = 0;
@@ -1479,6 +1651,20 @@ export class FireplaceSimulation {
     const dy = gy - this.lastDragGridY;
     this.lastDragGridX = gx;
     this.lastDragGridY = gy;
+
+    // -1. Stroking the fat hearth cat while it lays on you!
+    if (this.hearthCat.isBeingPetted()) {
+      this.hearthCat.strokeTo(normX, normY);
+      this.poker.moveTo(normX, normY, true);
+      return {
+        movedLog: false,
+        movedDecor: false,
+        movedVisitor: false,
+        movedDrop: false,
+        pettedCat: true,
+        scrapedFirebox: false,
+      };
+    }
 
     // 0. Dragging a falling/hearth collectible item (gravity-pivoted from grab origin!)
     if (this.drops.isDraggingDrop()) {
@@ -1597,6 +1783,23 @@ export class FireplaceSimulation {
   public endPokerInteraction(normX: number, normY: number, wasDrag: boolean): PokerActionResult {
     this.unattendedSec = 0;
 
+    // -1. Releasing the fat hearth cat -> stretches and leaves (dozes peacefully if petted enough!)
+    if (this.hearthCat.isBeingPetted()) {
+      const catRel = this.hearthCat.release();
+      if (!catRel.satisfied) {
+        this.onCatAudio?.('leave', catRel.pan);
+      }
+      return {
+        insideFirebox: false,
+        hitWood: false,
+        crackedWood: false,
+        grabbedLog: false,
+        grabbedDecor: false,
+        grabbedVisitor: false,
+        grabbedCat: true,
+      };
+    }
+
     // 0. Release grabbed falling item -> stash into Xmas Stocking / Burlap Sack (4 per bag), hang Dubbi bag, or burn in fire!
     if (this.drops.isDraggingDrop()) {
       const decorBounds = {
@@ -1639,9 +1842,19 @@ export class FireplaceSimulation {
         (kind) => (this.toolStock[kind] || 0) <= 0,
         this.sackItemCount < this.maxBagCapacity,
         this.extraBags < MAX_EXTRA_BAGS,
-        this.smileCount >= SMILES_TO_UNLOCK_EXTRA_BAGS
+        this.smileCount >= SMILES_TO_UNLOCK_EXTRA_BAGS,
+        (kind) => findAutoTriageVictim(this.sackStorage, kind),
+        (nx, ny) => ny >= 0.78 && (this.hearthCat.hitTest(nx, ny) || this.hearthCat.isVisibleOnRim())
       );
-      if (res.action !== 'none' && res.kind) {
+      if (res.action === 'fed_cat') {
+        const fed = this.hearthCat.feedRat(normX);
+        this.onCatAudio?.('snatch', fed.pan);
+        this.onCatFavorGain?.(fed.favorGain);
+        if (fed.gift) {
+          this.onCatAudio?.('gift', fed.pan);
+          this.onCatGiftReceived?.(fed.gift);
+        }
+      } else if (res.action !== 'none' && res.kind) {
         if (res.action === 'burned') {
           const bx = clamp(Math.round(normX * this.gridW), 2, this.gridW - 3);
           const by = clamp(Math.round(normY * this.gridH), 3, this.hearthY - 2);
@@ -1661,7 +1874,7 @@ export class FireplaceSimulation {
             }
           }
         }
-        this.onDropEvent?.({ type: res.action, kind: res.kind, pan: res.pan });
+        this.onDropEvent?.({ type: res.action, kind: res.kind, triagedOut: res.triagedOut, pan: res.pan });
       }
       this.poker.release();
       return {
@@ -2240,7 +2453,15 @@ export class FireplaceSimulation {
               mat = 6; // intense orange-red ember fissure
             }
           } else if (stage === 'separate_thirds') {
-            if (log.kind === 'coal') {
+            if (log.kind === 'golden_coal') {
+              // Rare Cat Gift Golden Coal: gleaming radiant gold coal chunk with bright ember veins
+              const coalHeatProg = clamp((0.42 - log.resource) / 0.18, 0, 1);
+              if (vNorm >= 0.78 || (grain > 0.78 - coalHeatProg * 0.3)) {
+                mat = grain > 0.55 ? 1 : 11;
+              } else {
+                mat = 11;
+              }
+            } else if (log.kind === 'coal') {
               // Xmas lump coal: glossy jet-black anthracite heating up into searing orange-red veins
               const coalHeatProg = clamp((0.42 - log.resource) / 0.18, 0, 1);
               if (vNorm >= 0.72 || (grain > 0.72 - coalHeatProg * 0.44)) {
@@ -2373,8 +2594,10 @@ export class FireplaceSimulation {
     }
 
     // Active fire-care progression: steadily reward keeping a tended, healthy fire burning
+    // Golden Coal doubles Care gain while actively burning in the hearth!
+    const hasGoldenCoal = this.stackedLogs.some((l) => l.kind === 'golden_coal' && l.burnStage !== 'ash_third');
     if (this.fireLit && this.unattendedSec < 22 && this.fuel >= 0.44) {
-      this.careScore += safeDt * 0.48;
+      this.careScore += safeDt * 0.48 * (hasGoldenCoal ? 2.0 : 1.0);
     }
 
     const activeWoodCount = this.stackedLogs.filter((l) => l.burnStage !== 'ash_third').length;
@@ -2759,8 +2982,10 @@ export class FireplaceSimulation {
       }
     }
 
-    // Update unified hourly Chimney Visitors (Dec 25 Santa, or Dubbi/Rolf/Oswald/Phatto/Crispy/Sizzle!)
+    // Update unified hourly Chimney Visitors (accelerated by Roasting Streak & Goblin Lure!)
     const cellSize = Math.min(this.viewportW / Math.max(1, this.gridW), this.viewportH / Math.max(1, this.gridH));
+    const catProwling = this.hearthCat.isProwlingThreat();
+    const streakTier = getStreakTier(this.roastStreak);
     const visitorFx = this.visitors.update(
       safeDt,
       this.fireLit,
@@ -2777,8 +3002,68 @@ export class FireplaceSimulation {
           vy > 5 &&
           vy < this.hearthY;
         return { heat: this.heat[vy * this.gridW + vx] || 0, insideFirebox };
-      }
+      },
+      catProwling,
+      streakTier.speedMult
     );
+
+    // If the unpetted prowling fat cat spotted a goblin/creature, trigger its giant shadow behind the fire!
+    if (visitorFx.catScaredVisitor) {
+      const scared = visitorFx.catScaredVisitor;
+      this.hearthCat.triggerShadowAmbush(scared.xNorm, scared.yNorm, scared.id === 'rolf');
+      this.onCatAudio?.('hiss', scared.pan);
+      this.flareBoost = clamp(this.flareBoost + 0.16, 0, 0.92);
+      const sx = clamp(Math.round(scared.xNorm * this.gridW), 2, this.gridW - 3);
+      const sy = clamp(Math.round(scared.yNorm * this.gridH), 3, this.hearthY - 2);
+      this.embers.emitBurst(sx, sy, 10, emberBounds, [255, 166, 72]);
+    }
+
+    // Update the really fat hearth cat (zoom-in snatch, spring chasing, wand play, favor & rare gifts!)
+    const snatchCandidate = catProwling ? this.drops.getSnatchableDrop(1.8, 3.8) : null;
+    const wandTip = this.poker.getWandFeatherNorm();
+    const catRes = this.hearthCat.update(
+      safeDt,
+      snatchCandidate
+        ? {
+            id: snatchCandidate.id,
+            kind: snatchCandidate.kind,
+            xNorm: snatchCandidate.xNorm,
+            yNorm: snatchCandidate.yNorm,
+          }
+        : null,
+      (id) => this.drops.isDropStillStealable(id),
+      { active: wandTip.active, xNorm: wandTip.x, yNorm: wandTip.y }
+    );
+    if (catRes.snatchedDropId !== null) {
+      this.drops.stealDropById(catRes.snatchedDropId);
+    }
+    if (catRes.favorDelta > 0) {
+      this.onCatFavorGain?.(catRes.favorDelta);
+    }
+    if (catRes.giftDrop) {
+      this.onCatGiftReceived?.(catRes.giftDrop);
+      this.drops.addCallout(
+        catRes.giftDrop === 'golden_coal'
+          ? 'CAT GIFT: GOLDEN COAL!'
+          : catRes.giftDrop === 'double_drop_charm'
+          ? 'CAT GIFT: 2X DROP CHARM!'
+          : 'CAT GIFT: GOBLIN LURE!',
+        0.5,
+        0.64,
+        '#ffe866'
+      );
+    }
+    for (const ev of catRes.audioEvents) {
+      this.onCatAudio?.(ev.type, ev.pan);
+    }
+    if (catRes.callout) {
+      this.drops.addCallout(
+        catRes.callout.text,
+        catRes.callout.xNorm,
+        catRes.callout.yNorm,
+        catRes.callout.color
+      );
+    }
 
     if (visitorFx.flareBoost > 0) {
       this.flareBoost = clamp(this.flareBoost + visitorFx.flareBoost, 0, 0.96);
@@ -2843,13 +3128,14 @@ export class FireplaceSimulation {
       }
     }
 
-    // Update falling & hearth collectible items (1/2 periodic drop roll + gravity-pivot drag)
+    // Update falling & hearth collectible items (1/2 periodic drop roll + Double-Drop Charm!)
     const dropFx = this.drops.update(
       safeDt,
       this.unlockedRegularConsumables,
       this.depletedRegularConsumables,
       this.viewportW,
-      this.viewportH
+      this.viewportH,
+      this.doubleDropActive
     );
     for (const landed of dropFx.landed) {
       this.onDropEvent?.({ type: 'landed', kind: landed.kind, pan: landed.pan });
@@ -3086,6 +3372,17 @@ export class FireplaceSimulation {
           const logMat = this.logMask[idx];
           const xNorm = x / Math.max(1, w - 1);
 
+          // Cast the giant looming fat cat shadow onto the back brick wall BEHIND the dancing fire!
+          if (this.hearthCat.isShadowActive()) {
+            const catShadow = this.hearthCat.sampleBackWallShadow(xNorm, y / Math.max(1, h - 1));
+            if (catShadow > 0.01) {
+              const shadowMult = 1 - catShadow * 0.88;
+              r *= shadowMult;
+              g *= shadowMult;
+              b *= shadowMult;
+            }
+          }
+
           if (logMat === 0) {
             if (cellHeat > 0.16) {
               const [fr, fg, fb, fa] = sampleFireColor(cellHeat, this.magicTheme, this.simTime, xNorm);
@@ -3180,6 +3477,16 @@ export class FireplaceSimulation {
               r = (16 * glint + coalRim * 36 + cherryVein * 145) * tex;
               g = (14 * glint + coalRim * 12 + cherryVein * 28) * tex;
               b = (19 * glint + coalRim * 9 + cherryVein * 10) * tex;
+            } else if (logMat === 11) {
+              // Radiant Golden Coal gifted by the fat cat!
+              const pulse = 0.82 + 0.18 * Math.sin(this.simTime * 5 + x * 0.6);
+              r = 255 * pulse;
+              g = (196 + emberNoise * 42) * pulse;
+              b = (48 + emberNoise * 36) * pulse;
+              bData[pIdx] = 255;
+              bData[pIdx + 1] = 200;
+              bData[pIdx + 2] = 64;
+              bData[pIdx + 3] = 255;
             }
 
             if (!this.fireLit && (logMat === 1 || logMat === 6 || logMat === 9)) {
@@ -3260,6 +3567,8 @@ export class FireplaceSimulation {
           } else if (kind === 'split_wedge' || kind === 'split_plank') {
             if (ty === -1 || ty === 0) { lr = 208; lg = 132; lb = 66; }
             else { lr = 78; lg = 32; lb = 18; }
+          } else if (kind === 'golden_coal') {
+            lr = 250; lg = 202; lb = 58;
           } else if (kind === 'coal') {
             lr = 28; lg = 26; lb = 32;
           } else if (kind === 'charred_knot') {
@@ -3417,7 +3726,8 @@ export class FireplaceSimulation {
       decorPivotTransforms,
       this.sackItemCount,
       this.drops.isDraggingDrop(),
-      this.extraBags
+      this.extraBags,
+      this.smileCount >= SMILES_FOR_GRAND_MANTEL
     );
 
     // Pass 4: Chimney Visitors (Dec 25 Santa, or Dubbi/Rolf/Oswald/Phatto/Crispy/Sizzle — roaming, grabbed, or pinned!)
@@ -3431,6 +3741,9 @@ export class FireplaceSimulation {
 
     // Pass 6: Pixelated iron fire poker, Monkey Hand, or roasting-stick item
     this.poker.render(ctx, displayW, displayH, cellSize, this.liveHeat, themeLight);
+
+    // Pass 6.5: Enormous fat hearth cat (bottom shark-fin tail, chunky back asking for rubs, fast snatching paw, lap petting!)
+    this.hearthCat.render(ctx, displayW, displayH, cellSize, this.liveHeat, ringPower);
 
     // Pass 7: Warm corner vignette — plunges dramatically darker & tighter around The ONE Ring!
     const tipNorm = this.poker.getNormalizedTip();

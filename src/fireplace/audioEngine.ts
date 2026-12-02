@@ -873,6 +873,28 @@ export class FireplaceAudioEngine {
       return;
     }
 
+    if (tool === 'petting_hand') {
+      // Soft cozy palm pat
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(240, now);
+      osc.frequency.exponentialRampToValueAtTime(140, now + 0.07);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.065, now + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
+      osc.connect(g);
+      g.connect(this.compressor);
+      osc.start(now);
+      osc.stop(now + 0.095);
+      return;
+    }
+
+    if (tool === 'cat_wand') {
+      this.playWandBell(0.45);
+      return;
+    }
+
     if (tool === 'monkey_hand') {
       // Dry grabbing paw rustle + stick tap (drag/burn tool)
       this.lastDragSoundTs = 0;
@@ -1017,6 +1039,27 @@ export class FireplaceAudioEngine {
     }
     osc.start(now);
     osc.stop(now + 0.095);
+
+    // Subtle crisp rescue cue chime so player reacts before the cat zooms in!
+    const ping = ctx.createOscillator();
+    ping.type = 'sine';
+    ping.frequency.setValueAtTime(1180, now + 0.025);
+    ping.frequency.exponentialRampToValueAtTime(1560, now + 0.13);
+    const pg = ctx.createGain();
+    pg.gain.setValueAtTime(0.0001, now + 0.025);
+    pg.gain.linearRampToValueAtTime(0.036, now + 0.038);
+    pg.gain.exponentialRampToValueAtTime(0.0001, now + 0.19);
+    ping.connect(pg);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+      pg.connect(p);
+      p.connect(this.compressor);
+    } else {
+      pg.connect(this.compressor);
+    }
+    ping.start(now + 0.025);
+    ping.stop(now + 0.21);
   }
 
   /**
@@ -1813,6 +1856,295 @@ export class FireplaceAudioEngine {
   public playBagHang(pan = 0): void {
     this.playSackStash(pan);
     this.playStick(pan, 'place');
+  }
+
+  /**
+   * Warm rhythmic feline purr rumble (~27 Hz AM-modulated low resonance) while stroking the fat cat!
+   */
+  public playCatPurr(pan = 0): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(54 + Math.random() * 5, now);
+    osc.frequency.linearRampToValueAtTime(50, now + 0.44);
+
+    const lfo = ctx.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(25.5, now);
+
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.setValueAtTime(0.045, now);
+
+    const amp = ctx.createGain();
+    amp.gain.setValueAtTime(0.0001, now);
+    amp.gain.linearRampToValueAtTime(0.075, now + 0.08);
+    amp.gain.exponentialRampToValueAtTime(0.0001, now + 0.46);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(210, now);
+    lp.Q.value = 2.6;
+
+    lfo.connect(lfoGain);
+    lfoGain.connect(amp.gain);
+    osc.connect(lp);
+    lp.connect(amp);
+
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+      amp.connect(p);
+      p.connect(this.compressor);
+    } else {
+      amp.connect(this.compressor);
+    }
+
+    osc.start(now);
+    lfo.start(now);
+    osc.stop(now + 0.48);
+    lfo.stop(now + 0.48);
+  }
+
+  /**
+   * Fast furry paw swipe + double chomp crunch when the fat cat steals a fallen mouse or treat.
+   */
+  public playCatSnatch(pan = 0): void {
+    if (!this.enabled || !this.ctx || !this.compressor || !this.whiteNoiseBuffer || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // Quick swipe whoosh
+    const swipe = ctx.createBufferSource();
+    swipe.buffer = this.whiteNoiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1400, now);
+    bp.frequency.exponentialRampToValueAtTime(420, now + 0.14);
+    bp.Q.value = 1.6;
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.0001, now);
+    sg.gain.linearRampToValueAtTime(0.11, now + 0.02);
+    sg.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    swipe.connect(bp);
+    bp.connect(sg);
+    sg.connect(this.compressor);
+    swipe.start(now, Math.random() * 1.2, 0.18);
+
+    // Playful double chomp crunch
+    [0.11, 0.21].forEach((off) => {
+      const t0 = now + off;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(240, t0);
+      osc.frequency.exponentialRampToValueAtTime(75, t0 + 0.065);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.11, t0 + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.075);
+      osc.connect(g);
+      if (typeof ctx.createStereoPanner === 'function') {
+        const p = ctx.createStereoPanner();
+        p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+        g.connect(p);
+        p.connect(this.compressor!);
+      } else {
+        g.connect(this.compressor!);
+      }
+      osc.start(t0);
+      osc.stop(t0 + 0.08);
+    });
+  }
+
+  /**
+   * Dramatic feline hiss + heavy shadow swat thud when the cat shadow behind the fire scares a goblin/visitor!
+   */
+  public playCatHiss(pan = 0): void {
+    if (!this.enabled || !this.ctx || !this.compressor || !this.whiteNoiseBuffer || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // Sharp sibilant feline hiss
+    const hiss = ctx.createBufferSource();
+    hiss.buffer = this.whiteNoiseBuffer;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(3400, now);
+    hp.frequency.exponentialRampToValueAtTime(1900, now + 0.34);
+    hp.Q.value = 1.9;
+    const hg = ctx.createGain();
+    hg.gain.setValueAtTime(0.0001, now);
+    hg.gain.linearRampToValueAtTime(0.15, now + 0.025);
+    hg.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+    hiss.connect(hp);
+    hp.connect(hg);
+
+    // Heavy booming shadow swat thud
+    const thud = ctx.createOscillator();
+    thud.type = 'triangle';
+    thud.frequency.setValueAtTime(145, now + 0.08);
+    thud.frequency.exponentialRampToValueAtTime(42, now + 0.28);
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(0.0001, now + 0.08);
+    tg.gain.linearRampToValueAtTime(0.14, now + 0.095);
+    tg.gain.exponentialRampToValueAtTime(0.0001, now + 0.3);
+    thud.connect(tg);
+
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+      hg.connect(p);
+      tg.connect(p);
+      p.connect(this.compressor);
+    } else {
+      hg.connect(this.compressor);
+      tg.connect(this.compressor);
+    }
+
+    hiss.start(now, Math.random() * 1.2, 0.38);
+    thud.start(now + 0.08);
+    thud.stop(now + 0.32);
+  }
+
+  /**
+   * Soft short feline chirp ("mrrp!") when grabbed for petting or gentle sigh when leaving.
+   */
+  public playCatMeow(pan = 0, happy = true): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    if (happy) {
+      osc.frequency.setValueAtTime(340, now);
+      osc.frequency.exponentialRampToValueAtTime(590, now + 0.09);
+      osc.frequency.exponentialRampToValueAtTime(460, now + 0.19);
+    } else {
+      osc.frequency.setValueAtTime(430, now);
+      osc.frequency.exponentialRampToValueAtTime(260, now + 0.18);
+    }
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 1500;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.075, now + 0.018);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.21);
+
+    osc.connect(lp);
+    lp.connect(g);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+      g.connect(p);
+      p.connect(this.compressor);
+    } else {
+      g.connect(this.compressor);
+    }
+    osc.start(now);
+    osc.stop(now + 0.23);
+  }
+
+  /**
+   * Bouncy coiled-spring "boing!" when tossing or when the cat bats the Spring Toy.
+   */
+  public playSpringBoing(pan = 0): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(210, now);
+    osc.frequency.exponentialRampToValueAtTime(640, now + 0.085);
+    osc.frequency.exponentialRampToValueAtTime(340, now + 0.17);
+    osc.frequency.exponentialRampToValueAtTime(510, now + 0.24);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.085, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.27);
+
+    osc.connect(g);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+      g.connect(p);
+      p.connect(this.compressor);
+    } else {
+      g.connect(this.compressor);
+    }
+    osc.start(now);
+    osc.stop(now + 0.29);
+  }
+
+  /**
+   * Tiny tinkling brass jingle bell on the Cat Wand toy.
+   */
+  public playWandBell(pan = 0): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const freqs = [2093, 2793.8];
+
+    freqs.forEach((f, idx) => {
+      const t0 = now + idx * 0.025;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f + Math.random() * 60, t0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.04, t0 + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.16);
+      osc.connect(g);
+      if (typeof ctx.createStereoPanner === 'function') {
+        const p = ctx.createStereoPanner();
+        p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+        g.connect(p);
+        p.connect(this.compressor!);
+      } else {
+        g.connect(this.compressor!);
+      }
+      osc.start(t0);
+      osc.stop(t0 + 0.18);
+    });
+  }
+
+  /**
+   * Sparkling 4-note hearth chime when the fat cat gifts a rare treasure!
+   */
+  public playGiftChime(pan = 0): void {
+    if (!this.enabled || !this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const notes = [587.33, 880, 1174.66, 1567.98];
+
+    notes.forEach((f, idx) => {
+      const t0 = now + idx * 0.065;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, t0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.075, t0 + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.34);
+      osc.connect(g);
+      if (typeof ctx.createStereoPanner === 'function') {
+        const p = ctx.createStereoPanner();
+        p.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+        g.connect(p);
+        p.connect(this.compressor!);
+      } else {
+        g.connect(this.compressor!);
+      }
+      osc.start(t0);
+      osc.stop(t0 + 0.36);
+    });
   }
 
   public dispose(): void {

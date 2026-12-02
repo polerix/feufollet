@@ -7,8 +7,11 @@ import {
 } from '../fireplace/fireSimulation';
 import { FireplaceAudioEngine } from '../fireplace/audioEngine';
 import { VisitorAudioEvent } from '../fireplace/chimneyVisitors';
+import { CatAudioEvent } from '../fireplace/hearthCat';
 import {
+  BagStorage,
   BurnedVisitorsMap,
+  CatGiftId,
   ConsumableStock,
   ConsumableToolId,
   DecorItemId,
@@ -28,6 +31,10 @@ import {
 export interface FireplaceCanvasHandle {
   addWood: () => void;
   tossCoal: (count?: number) => void;
+  tossGoldenCoal: () => void;
+  tossCatSpring: () => boolean;
+  triggerGoblinLure: () => boolean;
+  addCareBonus: (delta: number) => void;
   tossPaper: (kind: PaperKind) => void;
   resetStickRoast: () => void;
 }
@@ -44,12 +51,16 @@ interface FireplaceCanvasProps {
   fireLit: boolean;
   stickTool: StickToolKind;
   toolStock: ConsumableStock;
+  sackStorage: BagStorage;
   unlockedRegularConsumables: Array<Exclude<ConsumableToolId, 'one_ring'>>;
   depletedRegularConsumables: Array<Exclude<ConsumableToolId, 'one_ring'>>;
   sackItemCount: number;
   extraBags: number;
   maxBagCapacity: number;
   smileCount: number;
+  catFavor: number;
+  roastStreak: number;
+  doubleDropActive: boolean;
   lastVisitorSpawnMs: number;
   pinnedVisitors: PinnedVisitorsMap;
   burnedVisitorsByDate: BurnedVisitorsMap;
@@ -62,9 +73,13 @@ interface FireplaceCanvasProps {
   onVisitorBurned: (id: VisitorId) => void;
   onToolBurned: (tool: ConsumableToolId) => void;
   onPerfectCook: (food: SmileFoodId) => void;
-  onDropStashed: (kind: StorableItemId) => void;
+  onDropStashed: (kind: StorableItemId, triagedOut?: StorableItemId) => void;
   onCoalBundleStashed: () => void;
   onBagHung: () => void;
+  onCatFavorGain?: (delta: number) => void;
+  onCatGiftReceived?: (gift: CatGiftId) => void;
+  onFeedCatStickRat?: () => void;
+  onCycleTool?: (dir: 1 | -1) => void;
   onUserInteract?: () => void;
 }
 
@@ -78,6 +93,7 @@ interface PointerSession {
   grabbedDecor: boolean;
   grabbedVisitor: boolean;
   grabbedDrop: boolean;
+  grabbedCat: boolean;
   wrongStickVisitor: boolean;
 }
 
@@ -95,12 +111,16 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
       fireLit,
       stickTool,
       toolStock,
+      sackStorage,
       unlockedRegularConsumables,
       depletedRegularConsumables,
       sackItemCount,
       extraBags,
       maxBagCapacity,
       smileCount,
+      catFavor,
+      roastStreak,
+      doubleDropActive,
       lastVisitorSpawnMs,
       pinnedVisitors,
       burnedVisitorsByDate,
@@ -116,6 +136,10 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
       onDropStashed,
       onCoalBundleStashed,
       onBagHung,
+      onCatFavorGain,
+      onCatGiftReceived,
+      onFeedCatStickRat,
+      onCycleTool,
       onUserInteract,
     },
     ref
@@ -133,12 +157,16 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
     const fireLitRef = useRef(fireLit);
     const stickToolRef = useRef(stickTool);
     const toolStockRef = useRef(toolStock);
+    const sackStorageRef = useRef(sackStorage);
     const unlockedConsumablesRef = useRef(unlockedRegularConsumables);
     const depletedConsumablesRef = useRef(depletedRegularConsumables);
     const sackItemCountRef = useRef(sackItemCount);
     const extraBagsRef = useRef(extraBags);
     const maxBagCapacityRef = useRef(maxBagCapacity);
     const smileCountRef = useRef(smileCount);
+    const catFavorRef = useRef(catFavor);
+    const roastStreakRef = useRef(roastStreak);
+    const doubleDropActiveRef = useRef(doubleDropActive);
     const lastVisitorSpawnMsRef = useRef(lastVisitorSpawnMs);
     const pinnedVisitorsRef = useRef(pinnedVisitors);
     const burnedVisitorsRef = useRef(burnedVisitorsByDate);
@@ -153,8 +181,13 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
     const onDropStashedRef = useRef(onDropStashed);
     const onCoalBundleStashedRef = useRef(onCoalBundleStashed);
     const onBagHungRef = useRef(onBagHung);
+    const onCatFavorGainRef = useRef(onCatFavorGain);
+    const onCatGiftReceivedRef = useRef(onCatGiftReceived);
+    const onFeedCatStickRatRef = useRef(onFeedCatStickRat);
+    const onCycleToolRef = useRef(onCycleTool);
     const pointerSessionRef = useRef<PointerSession | null>(null);
     const holdTimerRef = useRef<number | null>(null);
+    const lastWheelTsRef = useRef<number>(0);
 
     const [cursorMode, setCursorMode] = useState<'pointer' | 'grab' | 'grabbing' | 'crosshair'>('pointer');
 
@@ -168,12 +201,16 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
     fireLitRef.current = fireLit;
     stickToolRef.current = stickTool;
     toolStockRef.current = toolStock;
+    sackStorageRef.current = sackStorage;
     unlockedConsumablesRef.current = unlockedRegularConsumables;
     depletedConsumablesRef.current = depletedRegularConsumables;
     sackItemCountRef.current = sackItemCount;
     extraBagsRef.current = extraBags;
     maxBagCapacityRef.current = maxBagCapacity;
     smileCountRef.current = smileCount;
+    catFavorRef.current = catFavor;
+    roastStreakRef.current = roastStreak;
+    doubleDropActiveRef.current = doubleDropActive;
     lastVisitorSpawnMsRef.current = lastVisitorSpawnMs;
     pinnedVisitorsRef.current = pinnedVisitors;
     burnedVisitorsRef.current = burnedVisitorsByDate;
@@ -188,6 +225,10 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
     onDropStashedRef.current = onDropStashed;
     onCoalBundleStashedRef.current = onCoalBundleStashed;
     onBagHungRef.current = onBagHung;
+    onCatFavorGainRef.current = onCatFavorGain;
+    onCatGiftReceivedRef.current = onCatGiftReceived;
+    onFeedCatStickRatRef.current = onFeedCatStickRat;
+    onCycleToolRef.current = onCycleTool;
 
     useEffect(() => {
       simRef.current?.setSpeed(speed);
@@ -229,7 +270,8 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
         toolStock,
         extraBags,
         maxBagCapacity,
-        smileCount
+        smileCount,
+        sackStorage
       );
     }, [
       unlockedRegularConsumables,
@@ -239,7 +281,20 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
       extraBags,
       maxBagCapacity,
       smileCount,
+      sackStorage,
     ]);
+
+    useEffect(() => {
+      simRef.current?.setCatFavor(catFavor);
+    }, [catFavor]);
+
+    useEffect(() => {
+      simRef.current?.setRoastStreak(roastStreak);
+    }, [roastStreak]);
+
+    useEffect(() => {
+      simRef.current?.setDoubleDropActive(doubleDropActive);
+    }, [doubleDropActive]);
 
     useEffect(() => {
       simRef.current?.setVisitorPersistedState(
@@ -251,10 +306,10 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
 
     useEffect(() => {
       simRef.current?.setStickTool(stickTool);
-      if (stickTool !== 'poker') {
-        setCursorMode('crosshair');
-      } else {
+      if (stickTool === 'poker' || stickTool === 'petting_hand') {
         setCursorMode('pointer');
+      } else {
+        setCursorMode('crosshair');
       }
     }, [stickTool]);
 
@@ -272,6 +327,25 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
           const stats = simRef.current.tossCoalFromBag(count);
           onStatsChangeRef.current(stats);
           audioEngine.playLogDrop();
+        },
+        tossGoldenCoal: () => {
+          if (!simRef.current) return;
+          const stats = simRef.current.tossGoldenCoal();
+          onStatsChangeRef.current(stats);
+          audioEngine.playGiftChime(0);
+          audioEngine.playLogDrop();
+        },
+        tossCatSpring: () => {
+          if (!simRef.current) return false;
+          const res = simRef.current.tossCatSpring();
+          return res.tossed;
+        },
+        triggerGoblinLure: () => {
+          if (!simRef.current) return false;
+          return simRef.current.triggerGoblinLure();
+        },
+        addCareBonus: (delta: number) => {
+          simRef.current?.addCareBonus(delta);
         },
         tossPaper: (kind: PaperKind) => {
           if (!simRef.current) return;
@@ -357,7 +431,7 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
           onCoalBundleStashedRef.current();
         } else if (ev.type === 'stashed' && ev.kind !== 'bag' && ev.kind !== 'coal_bundle_16') {
           audioEngine.playSackStash(ev.pan);
-          onDropStashedRef.current(ev.kind);
+          onDropStashedRef.current(ev.kind, ev.triagedOut);
         } else if (ev.type === 'hung_bag') {
           audioEngine.playBagHang(ev.pan);
           onBagHungRef.current();
@@ -377,6 +451,36 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
       const handlePerfectCook = (food: SmileFoodId, pan: number) => {
         audioEngine.playYumSound(pan);
         onPerfectCookRef.current(food);
+      };
+
+      const handleCatAudio = (event: CatAudioEvent, pan: number) => {
+        if (event === 'purr') {
+          audioEngine.playCatPurr(pan);
+        } else if (event === 'snatch') {
+          audioEngine.playCatSnatch(pan);
+        } else if (event === 'hiss') {
+          audioEngine.playCatHiss(pan);
+        } else if (event === 'meow') {
+          audioEngine.playCatMeow(pan, true);
+        } else if (event === 'leave') {
+          audioEngine.playCatMeow(pan, false);
+        } else if (event === 'boing') {
+          audioEngine.playSpringBoing(pan);
+        } else if (event === 'bell') {
+          audioEngine.playWandBell(pan);
+        } else if (event === 'gift') {
+          audioEngine.playGiftChime(pan);
+        }
+      };
+
+      const handleCatFavorGain = (delta: number) => {
+        onCatFavorGainRef.current?.(delta);
+      };
+      const handleCatGiftReceived = (gift: CatGiftId) => {
+        onCatGiftReceivedRef.current?.(gift);
+      };
+      const handleFeedCatStickRat = () => {
+        onFeedCatStickRatRef.current?.();
       };
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -409,8 +513,12 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
             toolStockRef.current,
             extraBagsRef.current,
             maxBagCapacityRef.current,
-            smileCountRef.current
+            smileCountRef.current,
+            sackStorageRef.current
           );
+          sim.setCatFavor(catFavorRef.current);
+          sim.setRoastStreak(roastStreakRef.current);
+          sim.setDoubleDropActive(doubleDropActiveRef.current);
           sim.setVisitorPersistedState(
             lastVisitorSpawnMsRef.current,
             pinnedVisitorsRef.current,
@@ -431,6 +539,12 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
             handlePinnedVisitorsChange,
             handleVisitorBurned
           );
+          sim.setCatAudioCallback(handleCatAudio);
+          sim.setCatMetaCallbacks(
+            handleCatFavorGain,
+            handleCatGiftReceived,
+            handleFeedCatStickRat
+          );
           simRef.current = sim;
         } else {
           simRef.current.setAutoLogCallback(() => {
@@ -450,6 +564,12 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
             handleVisitorSpawned,
             handlePinnedVisitorsChange,
             handleVisitorBurned
+          );
+          simRef.current.setCatAudioCallback(handleCatAudio);
+          simRef.current.setCatMetaCallbacks(
+            handleCatFavorGain,
+            handleCatGiftReceived,
+            handleFeedCatStickRat
           );
           simRef.current.resize(w, h);
         }
@@ -523,11 +643,16 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
         downX: e.clientX,
         downY: e.clientY,
         downTs: performance.now(),
-        isDragging: res.grabbedDecor || res.grabbedVisitor || Boolean(res.grabbedDrop),
+        isDragging:
+          res.grabbedDecor ||
+          res.grabbedVisitor ||
+          Boolean(res.grabbedDrop) ||
+          Boolean(res.grabbedCat),
         grabbedLog: res.grabbedLog,
         grabbedDecor: res.grabbedDecor,
         grabbedVisitor: res.grabbedVisitor,
         grabbedDrop: Boolean(res.grabbedDrop),
+        grabbedCat: Boolean(res.grabbedCat),
         wrongStickVisitor: Boolean(res.wrongStickVisitor),
       };
       pointerSessionRef.current = session;
@@ -538,7 +663,9 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
 
       const pan = (normX - 0.5) * 1.3;
 
-      if (res.grabbedDrop) {
+      if (res.grabbedCat) {
+        setCursorMode('grabbing');
+      } else if (res.grabbedDrop) {
         setCursorMode('grabbing');
         audioEngine.playStick(pan, 'jab');
       } else if (res.grabbedVisitor) {
@@ -584,13 +711,17 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
             session.grabbedLog ||
             session.grabbedDecor ||
             session.grabbedVisitor ||
-            session.grabbedDrop
+            session.grabbedDrop ||
+            session.grabbedCat
           ) {
             setCursorMode('grabbing');
           }
         }
 
         const dragRes = sim.dragPokerTo(normX, normY, session.isDragging);
+        if (dragRes.pettedCat) {
+          return;
+        }
         const pan = (normX - 0.5) * 1.3;
         if (dragRes.movedDrop) {
           audioEngine.playDrag(pan, 'decor');
@@ -606,6 +737,12 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
         } else if (dragRes.movedVisitor) {
           audioEngine.playDrag(pan, 'visitor');
         }
+        return;
+      }
+
+      // Hovering over the prowling fat cat along the bottom edge invites petting (grab & stroke)!
+      if (sim.isPointOverCat(normX, normY)) {
+        setCursorMode((prev) => (prev === 'grab' ? prev : 'grab'));
         return;
       }
 
@@ -666,8 +803,14 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
       const res = sim.endPokerInteraction(normX, normY, session.isDragging);
       const pan = (normX - 0.5) * 1.3;
 
-      if (session.grabbedDrop || session.grabbedVisitor || session.wrongStickVisitor) {
+      if (
+        session.grabbedCat ||
+        session.grabbedDrop ||
+        session.grabbedVisitor ||
+        session.wrongStickVisitor
+      ) {
         const overGrab =
+          sim.isPointOverCat(normX, normY) ||
           (stickToolRef.current === 'pointy_stick' && sim.isPointOverDrop(normX, normY)) ||
           sim.isPointOverVisitor(normX, normY);
         if (overGrab) {
@@ -692,23 +835,36 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
           audioEngine.playPoke(pan, true);
         }
         const overTarget =
-          sim.isPointOverVisitor(normX, normY) || sim.isPointOverWood(normX, normY);
+          sim.isPointOverCat(normX, normY) ||
+          sim.isPointOverVisitor(normX, normY) ||
+          sim.isPointOverWood(normX, normY);
         setCursorMode(overTarget ? 'grab' : 'pointer');
       } else if (stickToolRef.current === 'monkey_hand') {
         if (session.grabbedDecor) {
           audioEngine.playStick(pan, 'place');
         }
         const overTarget =
-          sim.isPointOverVisitor(normX, normY) || sim.isPointOverDecor(normX, normY);
+          sim.isPointOverCat(normX, normY) ||
+          sim.isPointOverVisitor(normX, normY) ||
+          sim.isPointOverDecor(normX, normY);
         setCursorMode(overTarget ? 'grab' : 'crosshair');
       } else {
         setCursorMode(
-          (stickToolRef.current === 'pointy_stick' && sim.isPointOverDrop(normX, normY)) ||
+          sim.isPointOverCat(normX, normY) ||
+            (stickToolRef.current === 'pointy_stick' && sim.isPointOverDrop(normX, normY)) ||
             sim.isPointOverVisitor(normX, normY)
             ? 'grab'
             : 'crosshair'
         );
       }
+    };
+
+    const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+      if (Math.abs(e.deltaY) < 4) return;
+      const now = performance.now();
+      if (now - lastWheelTsRef.current < 110) return;
+      lastWheelTsRef.current = now;
+      onCycleToolRef.current?.(e.deltaY > 0 ? 1 : -1);
     };
 
     const cursorClass =
@@ -727,7 +883,8 @@ export const FireplaceCanvas = React.forwardRef<FireplaceCanvasHandle, Fireplace
         onPointerMove={handlePointerMove}
         onPointerUp={finishPointerSession}
         onPointerCancel={finishPointerSession}
-        aria-label="Procedural pixel art fireplace. Click to poke and nudge burning wood with the iron poker, hold and drag to move logs, use the Monkey Hand to move or burn decorations, or hold roasting sticks in the flames."
+        onWheel={handleWheel}
+        aria-label="Procedural pixel art fireplace. Click to poke and nudge burning wood with the iron poker, use the Petting Hand or Monkey Paw to pet the fat cat, wave the Cat Wand, or hold roasting sticks in the flames."
         className={`fixed inset-0 block w-full h-full touch-none ${cursorClass}`}
       />
     );

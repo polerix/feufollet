@@ -2,6 +2,10 @@ import React, { useState } from 'react';
 import {
   BagStorage,
   BurnedVisitorsMap,
+  CAT_GIFT_IDS,
+  CAT_GIFT_META,
+  CatGiftId,
+  CatGiftInventory,
   CONSUMABLE_TOOL_IDS,
   ConsumableStock,
   ConsumableToolId,
@@ -9,6 +13,7 @@ import {
   DecorRespawnMap,
   formatTimeRemaining,
   getLocalDateKey,
+  getStreakTier,
   HearthDecorState,
   isConsumableTool,
   isSmileFood,
@@ -19,6 +24,8 @@ import {
   PinnedVisitorsMap,
   ProgressionSnapshot,
   REGULAR_WOOD_TYPE_IDS,
+  SMILES_FOR_GILDED_TOOLS,
+  SMILES_FOR_GRAND_MANTEL,
   SMILES_TO_UNLOCK_EXTRA_BAGS,
   StickToolKind,
   STORABLE_ITEM_IDS,
@@ -39,9 +46,12 @@ import {
   FlameTechniqueId,
 } from '../fireplace/proceduralFlames';
 import {
+  CatGiftIcon,
+  CatSpringIcon,
   CrossedAxesIcon,
   DecorIcon,
   FlameTechniqueIcon,
+  HearthMenuTabIcon,
   MagicFireIcon,
   PaperIcon,
   SparklesIcon,
@@ -81,6 +91,12 @@ interface ControlDockProps {
   activeBagCount: number;
   maxBagCapacity: number;
   smileCount: number;
+  catFavor: number;
+  catGifts: CatGiftInventory;
+  roastStreak: number;
+  bestRoastStreak: number;
+  doubleDropSecLeft: number;
+  gildedTools: boolean;
   everFoundOneRing: boolean;
   pinnedVisitors: PinnedVisitorsMap;
   burnedVisitorsByDate: BurnedVisitorsMap;
@@ -95,6 +111,7 @@ interface ControlDockProps {
   onVolumeChange: (volume: number) => void;
   onToggleFullscreen: () => void;
   onToggleHide: () => void;
+  onHoverOpenMenu: () => void;
   onDockHoverChange: (hovered: boolean) => void;
   onToggleDrawer: (cat: UnlockCategory) => void;
   onCloseDrawer: () => void;
@@ -102,6 +119,8 @@ interface ControlDockProps {
   onResetDecorPositions: () => void;
   onTossPaper: (kind: PaperKind) => void;
   onSelectStickTool: (tool: StickToolKind) => void;
+  onTossSpring: () => void;
+  onUseCatGift: (gift: CatGiftId) => void;
   onRetrieveFromSack: (id: ConsumableToolId) => void;
   onStashToSack: (id: ConsumableToolId) => void;
   onTossBagCoal: () => void;
@@ -123,8 +142,10 @@ const CATEGORY_META: Record<UnlockCategory, { buttonLabel: string; windowTitle: 
 const STICK_LABELS: Record<StickToolKind, string> = {
   poker: 'IRON POKER',
   pointy_stick: 'POINTY STICK',
+  petting_hand: 'PETTING HAND',
+  cat_wand: 'CAT WAND TOY',
   marshmallow: 'MARSHMALLOW',
-  monkey_hand: 'MONKEY HAND',
+  monkey_hand: 'MONKEY PAW',
   wiener: 'LONG SAUSAGE',
   smores: "S'MORES",
   chestnut: 'CHESTNUT',
@@ -138,14 +159,16 @@ const STICK_LABELS: Record<StickToolKind, string> = {
 const STICK_HINTS: Record<StickToolKind, string> = {
   poker: 'POKE · SCRAPE · DRAG WOOD',
   pointy_stick: 'PICK UP DROPS (<20s) · NOT BAGS',
+  petting_hand: 'GRAB & RUB FAT CAT -> FAVOR + GIFTS',
+  cat_wand: 'SUMMON CAT & PLAY -> BUILDS FAVOR',
   marshmallow: 'PULL BACK PERFECT -> YUM!',
-  monkey_hand: 'MOVE DECOR · BURN (5x RESPAWN)',
+  monkey_hand: 'MOVE DECOR · CREEPY CAT RUBS',
   wiener: 'PULL BACK PERFECT -> YUM!',
   smores: 'PULL BACK PERFECT -> YUM!',
   chestnut: 'PULL BACK PERFECT -> YUM!',
   apple: 'PULL BACK PERFECT -> YUM!',
   bannock: 'PULL BACK PERFECT -> YUM!',
-  rat: 'PULL BACK PERFECT -> YUM!',
+  rat: 'ROAST OR FEED TO CAT (+22 FAVOR!)',
   voodoo: 'BURN -> VOODOO GHOST!',
   one_ring: 'DRAWS HEAT · DARKENS ROOM',
 };
@@ -271,6 +294,12 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   activeBagCount,
   maxBagCapacity,
   smileCount,
+  catFavor,
+  catGifts,
+  roastStreak,
+  bestRoastStreak,
+  doubleDropSecLeft,
+  gildedTools,
   everFoundOneRing,
   pinnedVisitors,
   burnedVisitorsByDate,
@@ -285,6 +314,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onVolumeChange,
   onToggleFullscreen,
   onToggleHide,
+  onHoverOpenMenu,
   onDockHoverChange,
   onToggleDrawer,
   onCloseDrawer,
@@ -292,6 +322,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onResetDecorPositions,
   onTossPaper,
   onSelectStickTool,
+  onTossSpring,
+  onUseCatGift,
   onRetrieveFromSack,
   onStashToSack,
   onTossBagCoal,
@@ -300,6 +332,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onToggleSparkles,
   onDismissToast,
 }) => {
+  const [menuTabHovered, setMenuTabHovered] = useState(false);
   const unlockedSet = new Set(progression.unlockedIds);
   const stockingSeason = isStockingSeason();
   const storageContainerName = stockingSeason ? 'XMAS STOCKING' : 'BURLAP SACK';
@@ -333,7 +366,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
     wood: { unlocked: woodUnlockedCount, total: REGULAR_WOOD_TYPE_IDS.length + 1 },
     decor: { unlocked: 0, total: 0 },
     kindling: { unlocked: 0, total: 0 },
-    stick: { unlocked: 2 + (hasOneRingUnlocked ? 1 : 0), total: 3 }, // Iron Poker + Pointy Stick + One Ring (goblin 1/10)
+    stick: { unlocked: 4 + (hasOneRingUnlocked ? 1 : 0), total: 5 }, // Poker + Pointy Stick + Petting Hand + Cat Wand + One Ring
     magic: { unlocked: 0, total: 0 },
   };
   for (const item of UNLOCK_CATALOG) {
@@ -385,6 +418,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   const allStickOptions: Array<{ tool: StickToolKind; visible: boolean }> = [
     { tool: 'poker', visible: true },
     { tool: 'pointy_stick', visible: true },
+    { tool: 'petting_hand', visible: true },
+    { tool: 'cat_wand', visible: true },
     { tool: 'marshmallow', visible: unlockedSet.has('stick_marshmallow') && hasStockFor('marshmallow') },
     { tool: 'wiener', visible: unlockedSet.has('stick_wiener') && hasStockFor('wiener') },
     { tool: 'smores', visible: unlockedSet.has('stick_smores') && hasStockFor('smores') },
@@ -503,23 +538,58 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         </div>
       )}
 
-      {/* Hidden UI minimal corner trigger */}
+      {/* Minimised Tool Menu handle on far-left edge (directly opposite the right-edge Tool Basket) */}
       {manuallyHidden ? (
-        <div className="fixed bottom-4 right-4 z-20">
-          <button
-            type="button"
-            onClick={onToggleHide}
-            aria-label="Show fireplace controls"
-            className="wb-btn px-3 py-1.5 text-[10px] opacity-55 hover:opacity-100 focus-visible:opacity-100 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#ffd166]"
-          >
-            [UI]
-          </button>
-        </div>
+        <aside
+          aria-label="Minimised Tool Menu"
+          onMouseEnter={() => {
+            setMenuTabHovered(true);
+            onHoverOpenMenu();
+          }}
+          onMouseLeave={() => setMenuTabHovered(false)}
+          className={`fixed left-0 top-1/2 -translate-y-1/2 z-20 flex items-center transition-opacity duration-300 ${
+            visible ? 'opacity-100' : 'opacity-0 hover:opacity-100 focus-within:opacity-100'
+          }`}
+        >
+          <div className="relative flex items-center">
+            <button
+              type="button"
+              onClick={onHoverOpenMenu}
+              onFocus={() => setMenuTabHovered(true)}
+              onBlur={() => setMenuTabHovered(false)}
+              aria-label="Open tool menu"
+              title="Open Tool Menu (hover or click)"
+              className="relative w-[46px] py-2.5 px-1.5 flex flex-col items-center justify-center gap-1 cursor-pointer bg-[#141016] border-t-2 border-r-2 border-b-2 border-t-[#5c4f5c] border-r-[#73564c] border-b-[#070508] shadow-[4px_4px_0_rgba(0,0,0,0.75)] hover:bg-[#1f1922] focus-visible:outline-2 focus-visible:outline-[#ffd166]"
+            >
+              {/* Right firelight metallic edge (mirror of Tool Basket) */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute right-0 top-1 bottom-1 w-[2px] bg-[#e87e1e]/45"
+              />
+              <HearthMenuTabIcon hovered={menuTabHovered} />
+              <span className="font-pixel text-[8px] leading-none text-[#d6beae]">&gt;</span>
+            </button>
+
+            {menuTabHovered && (
+              <div
+                role="tooltip"
+                className="pointer-events-none absolute left-full ml-2 top-1/2 -translate-y-1/2 wb-panel px-2.5 py-1.5 whitespace-nowrap z-30"
+              >
+                <div className="font-pixel text-[9px] text-[#ffd166] leading-tight">
+                  OPEN TOOL MENU
+                </div>
+                <div className="font-pixel-readout text-sm text-[#e0ccb9] leading-none mt-0.5">
+                  HEARTH CONTROLS &amp; DRAWERS
+                </div>
+              </div>
+            )}
+          </div>
+        </aside>
       ) : (
         <div
           onMouseEnter={() => onDockHoverChange(true)}
           onMouseLeave={() => onDockHoverChange(false)}
-          className={`fixed inset-x-0 bottom-0 z-20 flex flex-col items-center px-3 pb-3 pt-6 pointer-events-none transition-opacity duration-200 ${
+          className={`fixed inset-x-0 bottom-0 z-20 flex flex-col items-center px-3 pb-3 pt-6 pointer-events-none transition-opacity duration-300 ${
             visible || openDrawer !== null ? 'opacity-100' : 'opacity-0'
           }`}
         >
@@ -766,9 +836,9 @@ export const ControlDock: React.FC<ControlDockProps> = ({
 
                 {openDrawer === 'stick' && (
                   <div className="flex flex-col gap-2">
-                    {/* Matched Icon Tool Row with Tooltips (out-of-stock stick items are hidden) */}
+                    {/* Matched Icon Tool Row with Tooltips + Toss Spring Toy (1–9 / Wheel quick-swap) */}
                     <div className="flex flex-wrap items-center gap-2">
-                      {stickOptions.map((item) => {
+                      {stickOptions.map((item, idx) => {
                         const active = stickTool === item.tool;
                         const consumable = isConsumableTool(item.tool);
                         const totalCount = isConsumableTool(item.tool)
@@ -778,10 +848,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                           isConsumableTool(item.tool) &&
                           (toolStock[item.tool] || 0) <= 0 &&
                           (sackStorage[item.tool] || 0) > 0;
+                        const keyPrefix = idx < 9 ? `[${idx + 1}] ` : '';
 
                         const title = consumable
-                          ? `${STICK_LABELS[item.tool]} (${totalCount})`
-                          : STICK_LABELS[item.tool];
+                          ? `${keyPrefix}${STICK_LABELS[item.tool]} (${totalCount})`
+                          : `${keyPrefix}${STICK_LABELS[item.tool]}`;
 
                         const sub = fromBagOnly
                           ? `IN ${storageContainerName} · CLICK TO PULL & EQUIP`
@@ -797,13 +868,86 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                             ariaPressed={active}
                             onClick={() => onSelectStickTool(item.tool)}
                           >
-                            <ToolIcon tool={item.tool} active={active} />
+                            <ToolIcon tool={item.tool} active={active} gilded={gildedTools} />
                           </IconTileButton>
                         );
                       })}
+
+                      <IconTileButton
+                        tooltipTitle="TOSS SPRING TOY"
+                        tooltipSub="DISTRACTS FAT CAT UNTIL LOST · +FAVOR"
+                        onClick={onTossSpring}
+                      >
+                        <CatSpringIcon />
+                      </IconTileButton>
                     </div>
 
-                    {/* Seasonal Storage Bar: Xmas Stockings (Nov 12 – Jan 23) or Burlap Bags (strictly 4 per bag, up to 16 bags!) */}
+                    {/* Cat Favor, Rare Cat Gifts, Roasting Streak & Smile Tier Progress */}
+                    {(() => {
+                      const streakTier = getStreakTier(roastStreak);
+                      const isLoyalCat = catFavor >= 60;
+                      const ownedGifts = CAT_GIFT_IDS.filter((g) => (catGifts[g] || 0) > 0);
+                      return (
+                        <div className="wb-inset flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`font-pixel text-[9px] whitespace-nowrap px-1.5 py-0.5 border ${
+                                isLoyalCat
+                                  ? 'text-[#ffd84d] border-[#8c6b1c] bg-[#2e230d]'
+                                  : 'text-[#ffba8c] border-[#5c3d30] bg-[#261815]'
+                              }`}
+                            >
+                              CAT FAVOR: {Math.floor(catFavor)}
+                              {isLoyalCat ? ' · LOYAL FAMILIAR' : ` · GIFT ${Math.floor(catFavor) % 30}/30`}
+                            </span>
+
+                            <span
+                              className={`font-pixel text-[9px] whitespace-nowrap px-1.5 py-0.5 border ${
+                                roastStreak >= 3
+                                  ? 'text-[#ffe066] border-[#8a5d1c] bg-[#2b1d0e]'
+                                  : 'text-[#d6c2b0] border-[#4f3d44] bg-[#21181c]'
+                              }`}
+                            >
+                              STREAK x{roastStreak}
+                              {streakTier.title ? ` · ${streakTier.title} (${streakTier.speedMult}x)` : ''}
+                              {bestRoastStreak > 0 ? ` · BEST ${bestRoastStreak}` : ''}
+                            </span>
+
+                            {doubleDropSecLeft > 0 && (
+                              <span className="font-pixel text-[9px] whitespace-nowrap px-1.5 py-0.5 border border-[#3a7b9e] bg-[#132938] text-[#78e8ff]">
+                                2X DROPS {formatTimeRemaining(doubleDropSecLeft)}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {ownedGifts.length > 0 ? (
+                              ownedGifts.map((gift) => {
+                                const meta = CAT_GIFT_META[gift];
+                                return (
+                                  <IconTileButton
+                                    key={gift}
+                                    tooltipTitle={`USE ${meta.label.toUpperCase()}`}
+                                    tooltipSub={meta.description.toUpperCase()}
+                                    amber
+                                    badge={catGifts[gift]}
+                                    onClick={() => onUseCatGift(gift)}
+                                  >
+                                    <CatGiftIcon gift={gift} />
+                                  </IconTileButton>
+                                );
+                              })
+                            ) : (
+                              <span className="font-pixel-readout text-sm leading-none text-[#c7afa0] whitespace-nowrap">
+                                PET CAT OR FEED RATS FOR RARE GIFTS · [1–9/WHEEL] SWAP
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Seasonal Storage Bar: Xmas Stockings (Nov 12 – Jan 23) or Burlap Bags + Smile Tiers (20/35/50) */}
                     <div className="wb-inset flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <StorageContainerIcon
@@ -828,16 +972,21 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                               : 'text-[#ffe082] border-[#664b2a] bg-[#2a1d14]'
                           }`}
                         >
-                          {bagsExpandedUnlocked
-                            ? `SMILES: ${smileCount} · SLOTS 3–16 OPEN`
-                            : `SMILES: ${smileCount}/${SMILES_TO_UNLOCK_EXTRA_BAGS} -> SLOTS 3–16`}
+                          SMILES: {smileCount} ·{' '}
+                          {smileCount >= SMILES_FOR_GRAND_MANTEL
+                            ? 'GRAND MANTEL'
+                            : smileCount >= SMILES_FOR_GILDED_TOOLS
+                            ? `GILDED (${smileCount}/${SMILES_FOR_GRAND_MANTEL} MANTEL)`
+                            : bagsExpandedUnlocked
+                            ? `SLOTS 3–16 (${smileCount}/${SMILES_FOR_GILDED_TOOLS} GILDED)`
+                            : `${smileCount}/${SMILES_TO_UNLOCK_EXTRA_BAGS} BAGS`}
                         </span>
                       </div>
 
                       {totalSackStored === 0 ? (
                         <span className="font-pixel-readout text-sm leading-none text-[#c7afa0]">
                           {bagsExpandedUnlocked
-                            ? `4 PER ${stockingSeason ? 'STOCKING' : 'BAG'} · CATCH DUBBI DROPS TO HANG UP TO 16!`
+                            ? `4 PER ${stockingSeason ? 'STOCKING' : 'BAG'} · AUTO-TRIAGE SWAPS RARER DROPS WHEN FULL`
                             : `EARN 20 SMILES TO UNLOCK ${stockingSeason ? 'STOCKING' : 'BAG'} SLOTS 3–16`}
                         </span>
                       ) : (
@@ -874,7 +1023,29 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                           POINTY STICK
                         </span>
                         <span className="font-pixel-readout text-base leading-none text-[#f4eadb]">
-                          PICK UP FALLEN DROPS (&lt;20s) &amp; DROP IN {storageContainerName} TO RESTOCK STICKS
+                          PICK UP FALLEN DROPS (&lt;20s) &amp; DROP IN {storageContainerName} (OR FEED RATS TO CAT!)
+                        </span>
+                      </div>
+                    )}
+
+                    {stickTool === 'petting_hand' && (
+                      <div className="wb-inset flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5">
+                        <span className="font-pixel text-[10px] text-[#ffd166] whitespace-nowrap">
+                          PETTING HAND
+                        </span>
+                        <span className="font-pixel-readout text-base leading-none text-[#f4eadb]">
+                          GRAB &amp; STROKE THE FAT CAT TO SOOTHE IT, EARN FAVOR &amp; UNLOCK RARE GIFTS
+                        </span>
+                      </div>
+                    )}
+
+                    {stickTool === 'cat_wand' && (
+                      <div className="wb-inset flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5">
+                        <span className="font-pixel text-[10px] text-[#ffd166] whitespace-nowrap">
+                          CAT WAND TOY
+                        </span>
+                        <span className="font-pixel-readout text-base leading-none text-[#f4eadb]">
+                          WAVE FEATHER NEAR HEARTH TO SUMMON THE CAT FROM OFFSCREEN &amp; PLAY FOR FAVOR!
                         </span>
                       </div>
                     )}
@@ -882,16 +1053,18 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                     {stickTool === 'monkey_hand' && (
                       <div className="wb-inset flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5">
                         <span className="font-pixel text-[10px] text-[#ffd166] whitespace-nowrap">
-                          MONKEY HAND
+                          MONKEY PAW
                         </span>
                         <span className="font-pixel-readout text-base leading-none text-[#f4eadb]">
-                          DRAG ANY DECOR TO MOVE // HOLD IN FLAMES TO BURN TO ZERO (5x RESPAWN)
+                          DRAG DECOR TO MOVE/BURN // ALSO GIVES THE FAT CAT CREEPY GOOD RUBS!
                         </span>
                       </div>
                     )}
 
                     {stickTool !== 'poker' &&
                       stickTool !== 'pointy_stick' &&
+                      stickTool !== 'petting_hand' &&
+                      stickTool !== 'cat_wand' &&
                       stickTool !== 'monkey_hand' && (
                       <div className="wb-inset flex flex-wrap items-center justify-between gap-3 px-2.5 py-1.5">
                         <div className="flex items-center gap-2.5">
